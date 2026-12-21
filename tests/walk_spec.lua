@@ -161,5 +161,24 @@ do
   check("nothing left running after replacement", not ns.Walk.Busy())
 end
 
+-- 6. Walks follow the road: the south-west Elwynn case goes north to the road and through Goldshire.
+do
+  local from, to = world("Elwynn Forest", 0.304, 0.899), world("Elwynn Forest", 0.823, 0.864)
+  local gold = world("Elwynn Forest", 0.42, 0.66)
+  local road = ns.Walk.NearestRoad(from.c, from.x, from.y)
+  check("a road is found near the start", road ~= nil and ns.Router.dist(road, from) < 350, road and ns.Router.dist(road, from))
+  local d = ns.Router.NewDanger(ctxFor("A", 60, from, to))
+  local hz = ns.Walk.Hazards(d, {})
+  local got, t = nil, os.clock()
+  ns.Walk.LegPath(ns.Walk.syncRunner, from, to, hz, function(points) got = points end)
+  local secs = os.clock() - t
+  local near = minDistTo(got, gold)
+  print(("     road path: %d points, %.2fs, nearest Goldshire %.0f yd"):format(got and #got or 0, secs, near))
+  check("road path passes through Goldshire", near < 80, near)
+  check("road path is fast", secs < 1.5, secs)
+  check("road path starts and ends at the walk's ends", got and ns.Router.dist({ x = got[1].x, y = got[1].y }, from) < 30
+    and ns.Router.dist({ x = got[#got].x, y = got[#got].y }, to) < 30)
+end
+
 print(("%d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

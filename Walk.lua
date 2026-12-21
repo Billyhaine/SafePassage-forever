@@ -126,6 +126,84 @@ end
 
 local function point(p) return { map = p.c, x = p.x, y = p.y } end
 
+---------------------------------------------------------------------------------------------
+-- Roads: the nearest painted road cell to a point, from the engine's road coverage (RoadCells.lua).
+-- Walks are drawn as: walk to the nearest road, follow the roads, walk off the road at the end. Each of
+-- the three searches starts or ends on a road, which keeps the engine on its fast pre-built road links.
+---------------------------------------------------------------------------------------------
+Walk.ROAD_SNAP = 350      -- yards: how far to look for a road from either end of a walk
+Walk.ROAD_MIN = 0.5       -- coverage (0-1) a cell needs to count as road
+Walk.ROAD_LEG_MIN = 400   -- yards: shorter walks are searched in one go
+
+function Walk.NearestRoad(map, x, y, maxYards)
+  local Grid = ns.PathGrid
+  if not (Grid and Grid.State and Grid.roads and Walk.HasData(map)) then return nil end
+  local ok, st = pcall(Grid.State, map)
+  if not ok or not st or not st.cs then return nil end
+  local cs, C, ny = st.cs, st.C, st.ny
+  local gx0, gy0 = math.floor((x - st.x0) / cs), math.floor((y - st.y0) / cs)
+  local R = math.ceil((maxYards or Walk.ROAD_SNAP) / cs)
+  local minCov = Walk.ROAD_MIN
+  local best, bestD
+  local function test(gx, gy)
+    if gx < 0 or gy < 0 or gx >= st.GX or gy >= st.GY then return end
+    local k = math.floor(gx / C) * ny + math.floor(gy / C)
+    local set = Grid.roads(st, k)
+    if not set then return end
+    local lc = (gx % C) * C + gy % C
+    local cov = set[lc]
+    if cov and cov >= minCov then
+      local dx, dy = gx - gx0, gy - gy0
+      local d = dx * dx + dy * dy
+      if not bestD or d < bestD then best, bestD = { gx, gy }, d end
+    end
+  end
+  for r = 0, R do
+    if bestD and bestD <= r * r then break end   -- nothing in a further ring can be nearer
+    for i = -r, r do
+      test(gx0 + i, gy0 - r); test(gx0 + i, gy0 + r)
+      if i ~= -r and i ~= r then test(gx0 - r, gy0 + i); test(gx0 + r, gy0 + i) end
+    end
+  end
+  if not best then return nil end
+  return { c = map, x = st.x0 + (best[1] + 0.5) * cs, y = st.y0 + (best[2] + 0.5) * cs, name = "road" }
+end
+
+-- The drawn path for a walk: via the roads when both ends have one nearby and the walk is long enough.
+function Walk.LegPath(run, a, b, hazards, cb)
+  local ra, rb
+  if ns.Router.dist(a, b) >= Walk.ROAD_LEG_MIN then
+    ra = Walk.NearestRoad(a.c, a.x, a.y)
+    rb = ra and Walk.NearestRoad(b.c, b.x, b.y)
+  end
+  if not (ra and rb) or ns.Router.dist(ra, rb) < 150 then
+    return run.path(a, b, hazards, cb)
+  end
+  local parts = { { a, ra }, { ra, rb }, { rb, b } }
+  local all, total, i = {}, 0, 0
+  local function nextPart()
+    i = i + 1
+    local p = parts[i]
+    if not p then
+      log("walk", "road path: on road at %.0f yd and %.0f yd from the ends, %d points", ns.Router.dist(a, ra), ns.Router.dist(b, rb), #all)
+      return cb(all, total)
+    end
+    if ns.Router.dist(p[1], p[2]) < 10 then return nextPart() end
+    run.path(p[1], p[2], hazards, function(points, cost)
+      if not points or #points < 2 then
+        log("walk", "road path part %d failed (%s); falling back to one search", i, tostring(cost))
+        return run.path(a, b, hazards, cb)
+      end
+      for j, q in ipairs(points) do
+        if j > 1 or #all == 0 then all[#all + 1] = q end
+      end
+      if type(cost) == "number" then total = total + cost end
+      nextPart()
+    end)
+  end
+  nextPart()
+end
+
 -- Synchronous version, for tests and small queries: costs from `from` to each target (yards or false).
 function Walk.CostsSync(from, targets, hazards, reverse)
   local pts = {}
@@ -208,7 +286,7 @@ function Walk.Plan(ctx, run, onRoute)
         if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then
           pending = pending + 1
           local t = ms()
-          run.path(leg.from, leg.to, hazards, function(points, cost)
+          Walk.LegPath(run, leg.from, leg.to, hazards, function(points, cost)
             log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
               points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
             if points and #points > 1 then
