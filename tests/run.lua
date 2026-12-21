@@ -172,6 +172,11 @@ do
   ctx.teleports = nil
   r = ns.Router.Plan(ctx)
   check("no teleport when none ready", r and kinds(r) == "walk", r and kinds(r))
+  -- A teleport to where you already are (Teleport: Ironforge in Ironforge) is never offered.
+  ctx.start = { c = 1, x = 9300, y = 9300, name = "Start" }
+  ctx.teleports = { { name = "Teleport: Here", c = 1, x = 9400, y = 9400, cost = 20 } }
+  r = ns.Router.Plan(ctx)
+  check("no teleport to where you stand", r and kinds(r) == "walk", r and kinds(r))
 end
 
 -- 7. Performance: 120 flight masters + docks.

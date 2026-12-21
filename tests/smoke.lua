@@ -134,6 +134,9 @@ _G.Settings = {
 _G.CreateSettingsButtonInitializer = function(label) return { label = label } end
 _G.CreateSettingsListSectionHeaderInitializer = function(t) return { header = t } end
 _G.Minimap = newObj(); Minimap.GetWidth = function() return 140 end; Minimap.GetCenter = function() return 0, 0 end
+Minimap.GetZoom = function() return 0 end; Minimap.IsVisible = function() return true end
+_G.GetCVar = function(k) if k == "minimapZoom" then return "0" end return "0" end
+_G.GetPlayerFacing = function() return 0 end
 _G.GameTooltip = newObj()
 _G.IsShiftKeyDown = function() return false end
 local alt = false
@@ -212,6 +215,19 @@ do
   ns.Walk.HasData, ns.Walk.Plan, ns.Walk.AsyncRunner = realHas, realPlan, realRunner
   waypoint = UiMapPoint.CreateFromCoordinates(idOf["Duskwood"], 0.2, 0.5)
   fire("USER_WAYPOINT_UPDATED")
+end
+
+-- The finished route is drawn on the minimap around you too.
+do
+  local me = ns.Game.PlayerWorld()
+  local ahead = { c = me.c, x = me.x + 100, y = me.y }      -- 100 yards north
+  ns.UI.SetLine({ total = 20, legs = { { kind = "walk", from = me, to = ahead, seconds = 20, yards = 100,
+    points = { me, ahead } } } }, "mm")
+  check("route dots drawn on the minimap", ns.UI.MinimapDots() > 3, ns.UI.MinimapDots())
+  local log = table.concat(SafePassageDB.devlog, "\n")
+  check("minimap draw ran without error", not log:find("ERROR minimap", 1, true))
+  ns.UI.ClearLine()
+  check("cleared route leaves the minimap", ns.UI.MinimapDots() == 0)
 end
 
 -- Flight paths: none until this character has opened a flight master's map.

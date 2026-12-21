@@ -353,16 +353,127 @@ local function buildPanel()
   panel.share = share
 end
 
+---------------------------------------------------------------------------------------------
+-- Minimap: the same dots around you, for the walks and crossings of the finished route
+---------------------------------------------------------------------------------------------
+-- Yards across the minimap at each zoom level, outdoors and indoors (the client's fixed scales).
+local MM_OUTDOOR = { [0] = 466.67, 400, 333.33, 266.67, 200, 133.33 }
+local MM_INDOOR = { [0] = 300, 240, 180, 120, 80, 50 }
+local MM_STEP = 8               -- yards between the route's sample points
+local MM_DOTS = 120
+local mmSamples, mmDots, mmFrame, mmShown = {}, {}, nil, 0
+
+-- The route as points every MM_STEP yards with their colour; flights are left off (their line isn't the path).
+local function sampleRoute(r)
+  local out = {}
+  for _, leg in ipairs(r and r.legs or {}) do
+    local pts
+    if leg.kind == "walk" then
+      pts = leg.points or { leg.from, leg.to }
+    elseif TRANSPORT[leg.kind] then
+      pts = { leg.from, leg.to }
+    end
+    if pts and leg.from.c == leg.to.c then
+      local fixed = COLORS[leg.kind] or COLORS.walk
+      local carry = 0
+      for i = 2, #pts do
+        local a, b = pts[i - 1], pts[i]
+        local dx, dy = b.x - a.x, b.y - a.y
+        local len = math.sqrt(dx * dx + dy * dy)
+        local t = carry
+        while t <= len do
+          local x, y = a.x + dx * (len > 0 and t / len or 0), a.y + dy * (len > 0 and t / len or 0)
+          local color = leg.kind == "walk" and TERRITORY[territory(leg.from.c, x, y)] or fixed
+          out[#out + 1] = { c = leg.from.c, x = x, y = y, color = color }
+          t = t + MM_STEP
+        end
+        carry = t - len
+      end
+    end
+  end
+  return out
+end
+
+local function mmDot(i)
+  local d = mmDots[i]
+  if not d then
+    d = mmFrame:CreateTexture(nil, "OVERLAY")
+    d:SetTexture(DOT)
+    mmDots[i] = d
+  end
+  d:Show()
+  return d
+end
+
+local function minimapRedraw()
+  for _, d in ipairs(mmDots) do d:Hide() end
+  mmShown = 0
+  if #mmSamples == 0 or not Minimap:IsVisible() then return end
+  local me = ns.Game.PlayerWorld()
+  if not me then return end
+  local zoom = Minimap:GetZoom() or 0
+  local outdoors = tonumber(GetCVar("minimapZoom")) == zoom
+  local across = (outdoors and MM_OUTDOOR or MM_INDOOR)[zoom] or 466.67
+  local radius = across / 2
+  local half = Minimap:GetWidth() / 2
+  local px = half / radius
+  local rotate = GetCVar("rotateMinimap") == "1"
+  local facing = rotate and ns.safe(GetPlayerFacing()) or 0
+  local cosf, sinf = math.cos(facing), math.sin(facing)
+  local stride = math.max(1, math.floor(across / 28 / MM_STEP))   -- about 14 dots across the minimap
+  local n = 0
+  for i = 1, #mmSamples, stride do
+    local p = mmSamples[i]
+    if p.c == me.c then
+      local east, north = me.y - p.y, p.x - me.x
+      if east * east + north * north < (radius * 0.92) ^ 2 then
+        if rotate then east, north = east * cosf + north * sinf, -east * sinf + north * cosf end
+        n = n + 1
+        if n > MM_DOTS then break end
+        local d = mmDot(n)
+        d:SetSize(5, 5)
+        d:SetVertexColor(p.color[1], p.color[2], p.color[3], 0.95)
+        d:ClearAllPoints()
+        d:SetPoint("CENTER", Minimap, "CENTER", east * px, north * px)
+        mmShown = n
+      end
+    end
+  end
+end
+
+function UI.MinimapDots() return mmShown end
+
+function UI.MinimapRoute(r)
+  if not Minimap then return end
+  if not mmFrame then
+    mmFrame = CreateFrame("Frame", nil, Minimap)
+    mmFrame:SetAllPoints()
+    mmFrame:SetFrameLevel(Minimap:GetFrameLevel() + 5)
+    local elapsed = 0
+    mmFrame:SetScript("OnUpdate", function(_, dt)
+      elapsed = elapsed + dt
+      if elapsed < 0.1 then return end
+      elapsed = 0
+      ns.Guard("minimap", minimapRedraw)
+    end)
+  end
+  mmSamples = sampleRoute(r)
+  if #mmSamples == 0 then mmFrame:Hide() else mmFrame:Show() end
+  minimapRedraw()
+end
+
 -- The map line is set apart from the panel: the panel shows each plan as soon as it's known, the line only a
 -- finished one (every walk along the ground), and it stays up while a replan for the same pin is worked out.
 local lineKey
 function UI.SetLine(r, key)
   route, lineKey = r, key
   UI.RedrawMap()
+  UI.MinimapRoute(r)
 end
 function UI.ClearLine()
   route, lineKey = nil, nil
   UI.RedrawMap()
+  UI.MinimapRoute(nil)
 end
 function UI.LineKey() return lineKey end
 
@@ -415,6 +526,7 @@ end
 
 function UI.Hide()
   route, lineKey = nil, nil
+  UI.MinimapRoute(nil)
   if panel then panel:Hide() end
   UI.RedrawMap()
 end

@@ -229,7 +229,7 @@ end
 function Walk.BorderCheck()
   local memo = {}
   local function offRoadBorder(map, x, y)
-    local k = map .. ":" .. math.floor(x / 16) .. ":" .. math.floor(y / 16)
+    local k = map .. ":" .. math.floor(x / 24) .. ":" .. math.floor(y / 24)
     local v = memo[k]
     if v ~= nil then return v end
     v = false
@@ -280,19 +280,46 @@ function Walk.BorderHazards(base)
     if offRoad(map, x, y) then f = f * Walk.BORDER_FACTOR end
     return f
   end
-  h.Near = function() return true end
+  -- Whether a box straddles two zones, read from the baked squares; only those boxes pay for priced searches.
+  local boxMemo = {}
+  local function straddles(map, minX, minY, maxX, maxY)
+    local k = map .. ":" .. math.floor(minX) .. ":" .. math.floor(minY) .. ":" .. math.floor(maxX) .. ":" .. math.floor(maxY)
+    local v = boxMemo[k]
+    if v ~= nil then return v end
+    v = false
+    local first
+    local step = ZONE_CELL
+    for x = minX - step, maxX + step, step do
+      for y = minY - step, maxY + step, step do
+        local z = Walk.ZoneId(map, x, y)
+        if z then
+          if first and z ~= first then v = true break end
+          first = first or z
+        end
+      end
+      if v then break end
+    end
+    boxMemo[k] = v
+    return v
+  end
+  h.Near = function(map, minX, minY, maxX, maxY)
+    return base.Near(map, minX, minY, maxX, maxY) or straddles(map, minX, minY, maxX, maxY)
+  end
+  -- A long edge is charged where it passes through the border band away from a road, read every 32 yards.
   h.Chord = function(map, ax, ay, bx, by)
     local f = base.Chord(map, ax, ay, bx, by)
     local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
-    local steps = math.max(1, math.ceil(len / 20))
-    for s = 0, steps do
-      if offRoad(map, ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps) then
+    local steps = math.max(1, math.ceil(len / 32))
+    for i = 0, steps do
+      if offRoad(map, ax + (bx - ax) * i / steps, ay + (by - ay) * i / steps) then
         return math.max(f, Walk.BORDER_FACTOR)
       end
     end
     return f
   end
-  h.Charged = function() return true end
+  h.Charged = function(map, minX, minY, maxX, maxY)
+    return base.Charged(map, minX, minY, maxX, maxY) or straddles(map, minX, minY, maxX, maxY)
+  end
   return h
 end
 
@@ -452,74 +479,49 @@ local function setPoints(leg, points)
   end
 end
 
-Walk.BORDER_ATTEMPTS = 3   -- times the route may be chosen again after a walk had to go round a ridge
-
 function Walk.Plan(ctx, run, onRoute)
   local state = ns.Router.Plan(setmetatable({ nodesOnly = true }, { __index = ctx }))
-  local hazards = Walk.Hazards(state.danger, state.exempt)
-  local borderHazards
+  -- Every search keeps to the passes between zones (see BorderHazards), so the costs the route is chosen on
+  -- are the walks that will be drawn.
+  local hazards = Walk.BorderHazards(Walk.Hazards(state.danger, state.exempt))
   costsFor(state, state.start, false, hazards, run, function(fromStart)
     -- Costs to the destination come from a forward search out of it: walking costs are close to symmetric,
     -- and the engine's reverse search can't use its shortcut links, which made it many times slower.
     costsFor(state, state.dest, false, hazards, run, function(toDest)
-      ctx.walk = { fromStart = fromStart, toDest = toDest, pairs = {} }
-      local function solve(attempt)
-        local route, err = ns.Router.Plan(ctx)
-        if route then
-          local kinds = {}
-          for i, leg in ipairs(route.legs) do kinds[i] = leg.kind end
-          log("walk", "route: %s, %.0f s", table.concat(kinds, " > "), route.total)
-        else
-          log("walk", "no route: %s", tostring(err))
-        end
-        if not route then return onRoute(nil, err, true) end
-        local walks = {}
-        for _, leg in ipairs(route.legs) do
-          if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then walks[#walks + 1] = leg end
-        end
-        -- onRoute(route, err, final): final once every walk has its terrain path.
-        onRoute(route, nil, #walks == 0)
-        local pending, changed = #walks, false
-        local function oneDone()
-          pending = pending - 1
-          if pending > 0 then return end
-          if changed and attempt < Walk.BORDER_ATTEMPTS then return solve(attempt + 1) end
-          onRoute(route, nil, true)
-        end
-        for _, leg in ipairs(walks) do
-          local t = ms()
-          Walk.LegPath(run, leg.from, leg.to, hazards, function(points, cost)
-            log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
-              points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
-            local cross = Walk.OffRoadCrossing(points)
-            if not cross then
-              setPoints(leg, points)
-              return oneDone()
-            end
-            -- Over a ridge between zones: walk it again keeping to the passes, and if that is much longer, let the
-            -- route be chosen again with the longer walk (a flight may now be quicker).
-            log("walk", "path leaves zone %s for %s off any road at (%.0f, %.0f); searching again by the passes",
-              tostring(cross.from), tostring(cross.to), cross.x, cross.y)
-            borderHazards = borderHazards or Walk.BorderHazards(hazards)
-            local t2 = ms()
-            run.path(leg.from, leg.to, borderHazards, function(p2)
-              if not p2 or #p2 < 2 then
-                setPoints(leg, points)
-                return oneDone()
-              end
-              local ratio = pathLength(p2) / math.max(1, pathLength(points))
-              log("walk", "by the passes: %d points, %.1fx as long, %.0f ms", #p2, ratio, ms() - t2)
-              setPoints(leg, p2)
-              if ratio > 1.1 and type(cost) == "number" then
-                ctx.walk.pairs[leg.from.index * 4096 + leg.to.index] = cost * ratio
-                changed = true
-              end
-              oneDone()
-            end)
-          end)
-        end
+      ctx.walk = { fromStart = fromStart, toDest = toDest }
+      local route, err = ns.Router.Plan(ctx)
+      if route then
+        local kinds = {}
+        for i, leg in ipairs(route.legs) do kinds[i] = leg.kind end
+        log("walk", "route: %s, %.0f s", table.concat(kinds, " > "), route.total)
+      else
+        log("walk", "no route: %s", tostring(err))
       end
-      solve(1)
+      if not route then return onRoute(nil, err, true) end
+      local walks = {}
+      for _, leg in ipairs(route.legs) do
+        if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then walks[#walks + 1] = leg end
+      end
+      -- onRoute(route, err, final): final once every walk has its terrain path.
+      onRoute(route, nil, #walks == 0)
+      local pending = #walks
+      for _, leg in ipairs(walks) do
+        local t = ms()
+        Walk.LegPath(run, leg.from, leg.to, hazards, function(points, cost)
+          log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
+            points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
+          setPoints(leg, points)
+          -- Show the time the walk takes on the ground drawn (costs carry the hazard pricing, not time).
+          if leg.points and ctx.runSpeed then
+            local yards = pathLength(leg.points)
+            local secs = yards / ctx.runSpeed
+            route.total = route.total + secs - (leg.seconds or 0)
+            leg.seconds, leg.yards = secs, yards
+          end
+          pending = pending - 1
+          if pending == 0 then onRoute(route, nil, true) end
+        end)
+      end
     end)
   end)
 end
@@ -538,8 +540,10 @@ local generation, jobs, normalBudget = 0, {}, nil
 
 function Walk.Busy() return #jobs > 0 end
 
+-- The larger slice lasts until the plan is finished (runner.done) or replaced, not just until one search ends:
+-- the searches of a plan run one after another, and the later ones used to crawl at the normal slice.
 local function settle()
-  if #jobs == 0 and normalBudget and ns.Path then
+  if normalBudget and ns.Path then
     ns.Path.budget = normalBudget
     normalBudget = nil
   end
@@ -553,6 +557,7 @@ function Walk.CancelAll()
   jobs = {}
   settle()
 end
+
 
 function Walk.AsyncRunner()
   Walk.CancelAll()
@@ -568,7 +573,6 @@ function Walk.AsyncRunner()
   end
   local function finish(job)
     for i, j in ipairs(jobs) do if j == job then table.remove(jobs, i) break end end
-    settle()
   end
   local function live(cb)
     local job
@@ -578,6 +582,9 @@ function Walk.AsyncRunner()
     end, function(j) job = j end
   end
   return {
+    done = function()
+      if mine == generation and #jobs == 0 then settle() end
+    end,
     many = function(origin, targets, hazards, reverse, cb)
       local pts = {}
       for i, t in ipairs(targets) do pts[i] = point(t) end

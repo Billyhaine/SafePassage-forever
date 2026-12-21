@@ -9,6 +9,7 @@ ns.Router = Router
 
 local TRANSFER_RANGE = 2000   -- max walk between two intermediate nodes (yards)
 local TAKEOFF_COST = 5
+local TELEPORT_NEAR = 600       -- yards: a teleport landing this close to you is no use
 local GRID = 40               -- zone lookup cache cell size (yards)
 local DEST_REACHED = 1e-6
 
@@ -233,8 +234,10 @@ function Router.Plan(ctx)
 
   local teleportNodes = {}
   for _, t in ipairs(ctx.teleports or {}) do
-    local n = add({ kind = "teleport", c = t.c, x = t.x, y = t.y, name = t.name .. " landing", spell = t.name, icon = t.icon })
-    teleportNodes[#teleportNodes + 1] = { node = n, cost = t.cost }
+    if not (t.c == start.c and dist(t, start) < TELEPORT_NEAR) then   -- not to where you already are
+      local n = add({ kind = "teleport", c = t.c, x = t.x, y = t.y, name = t.name .. " landing", spell = t.name, icon = t.icon })
+      teleportNodes[#teleportNodes + 1] = { node = n, cost = t.cost }
+    end
   end
 
   local hearthNode

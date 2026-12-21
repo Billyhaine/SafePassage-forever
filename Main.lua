@@ -80,7 +80,9 @@ local function planNow()
     log("plan", "quick plan in %.0f ms: %s", ns.Ms() - t, quick and (#quick.legs .. " legs") or tostring(qerr))
     UI.ShowRoute(quick, name, qerr)
     local t0 = ns.Ms()
-    ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(route, perr, final)
+    local runner = ns.Walk.AsyncRunner()
+    ns.Walk.Plan(ctx, runner, function(route, perr, final)
+      if final and runner.done then runner.done() end
       if not current or current.key ~= key then return end
       log("plan", "terrain %s after %.0f ms", final and "route finished" or "plan", ns.Ms() - t0)
       UI.ShowRoute(route or quick, name, route and perr or qerr)

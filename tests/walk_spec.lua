@@ -184,7 +184,13 @@ do
   local before = ns.Path.budget
   local updates, final = 0, nil
   local t = os.clock()
-  ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(route) updates = updates + 1; final = route end)
+  local runner = ns.Walk.AsyncRunner()
+  local midBudget
+  ns.Walk.Plan(ctx, runner, function(route, _, fin)
+    updates = updates + 1; final = route
+    if not fin then midBudget = ns.Path.budget end
+    if fin then runner.done() end
+  end)
   check("budget raised while waiting", ns.Path.budget == 12, ns.Path.budget)
   local frames = drain()
   print(("     async plan: %d frames, %.2fs CPU, %d updates"):format(frames, os.clock() - t, updates))
@@ -192,6 +198,7 @@ do
   local pts = 0
   for _, leg in ipairs(final and final.legs or {}) do if leg.points then pts = pts + #leg.points end end
   check("async plan delivers terrain paths", pts > 10, pts)
+  check("budget stays raised between a plan's searches", midBudget == 12, midBudget)
   check("budget restored afterwards", ns.Path.budget == before, ns.Path.budget)
   check("no searches left running", not ns.Walk.Busy())
 
