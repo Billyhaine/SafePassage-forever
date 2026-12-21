@@ -2,7 +2,7 @@
 ## Title: SafePassage
 ## Notes: Danger-aware route planner for WoW: Forever with shared routes and player trails. Walking by Shortest Path Forever's engine.
 ## Author: (you)
-## Version: 0.2.0-prototype
+## Version: @project-version@
 ## SavedVariables: SafePassageDB
 ## SavedVariablesPerCharacter: SafePassageCharDB
 ## X-License: GPL-3.0-or-later
