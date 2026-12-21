@@ -28,7 +28,10 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git clone "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          # Keep the remote a plain https://github.com/ address: the packager reads it to find the GitHub project.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="$auth" clone "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git config http.https://github.com/.extraheader "$auth"
           git checkout "${GITHUB_SHA}"
           git rev-parse --show-object-format
 
