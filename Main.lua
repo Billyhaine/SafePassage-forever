@@ -4,7 +4,8 @@ local addonName, ns = ...
 local Game, Router, UI, Share = ns.Game, ns.Router, ns.UI, ns.Share
 local current  -- { uiMapID, mx, my, name, world }
 local ticks = 0
-local REPLAN_EVERY = 15
+local REPLAN_EVERY = 10
+local REPLAN_MOVED = 100
 local ARRIVED_YARDS = 25
 
 function ns.Print(msg)
@@ -33,6 +34,7 @@ local function initDB()
   log("init", "saved variables loaded; dev=%s", tostring(ns.DEV))
 end
 
+local lastPlanPos
 local function planNow()
   if not current then return end
   local ctx, err = Game.Context(current.world)
@@ -46,10 +48,18 @@ local function planNow()
     name, tostring(ctx.start.c), ctx.start.x, ctx.start.y, tostring(ctx.dest.c), ctx.dest.x, ctx.dest.y,
     ctx.faction, ctx.level, #ctx.flights, ctx.hearth and "ready" or "no",
     tostring(ns.Walk and ns.Walk.HasData(ctx.start.c)))
+  lastPlanPos = ctx.start
   if ns.Walk and ns.Walk.HasData(ctx.start.c) then
-    -- Real terrain walking (Shortest Path Forever's engine): drawn straight first, then along the paths.
+    -- Show a straight-line estimate at once, then refine with real terrain walking (Shortest Path
+    -- Forever's engine): first the costs, then each walk drawn along its path.
+    local t = ns.Ms()
+    local quick, qerr = Router.Plan(setmetatable({}, { __index = ctx }))
+    log("plan", "quick plan in %.0f ms: %s", ns.Ms() - t, quick and (#quick.legs .. " legs") or tostring(qerr))
+    UI.ShowRoute(quick, name, qerr)
+    local t0 = ns.Ms()
     ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(route, perr)
-      if current and current.name == name then UI.ShowRoute(route, name, perr) end
+      log("plan", "terrain update after %.0f ms", ns.Ms() - t0)
+      if current and current.name == name then UI.ShowRoute(route or quick, name, route and perr or qerr) end
     end)
   else
     local t = ns.Ms()
@@ -58,11 +68,21 @@ local function planNow()
     UI.ShowRoute(route, name, perr)
   end
 end
-local function plan() ns.Guard("plan", planNow) end
+-- Plans are batched: several requests within a moment (dragging a slider, a burst of events) make one plan.
+local pending = false
+local function plan()
+  if pending then return end
+  pending = true
+  C_Timer.After(0.3, function()
+    pending = false
+    ns.Guard("plan", planNow)
+  end)
+end
 ns.Plan = plan
 
 function ns.ClearRoute()
   current = nil
+  if ns.Walk and ns.Walk.CancelAll then ns.Walk.CancelAll() end
   UI.Hide()
 end
 
@@ -113,8 +133,11 @@ local function tick()
     ns.ClearRoute()
     return
   end
+  -- Replan as you travel: every REPLAN_EVERY seconds, once you've moved REPLAN_MOVED yards, and
+  -- never while the last plan's searches are still running.
   ticks = ticks + 1
-  if ticks >= REPLAN_EVERY and not UnitOnTaxi("player") then
+  if ticks >= REPLAN_EVERY and not UnitOnTaxi("player") and not (ns.Walk and ns.Walk.Busy())
+    and me and (not lastPlanPos or lastPlanPos.c ~= me.c or Router.dist(me, lastPlanPos) > REPLAN_MOVED) then
     ticks = 0
     plan()
   end
@@ -179,7 +202,7 @@ end
 -- Slash commands
 ---------------------------------------------------------------------------------------------
 local HELP = {
-  "/sp - route to your map pin (Ctrl-click the world map to drop one)",
+  "/sp - route to your map pin. On the world map: Alt-click a spot to route there, or use the SafePassage button.",
   "/sp share party|raid|guild|whisper <name> - share your destination",
   "/sp hostile - allow or avoid hostile towns and cities",
   "/sp danger 0-3 - how strongly to avoid high-level and enemy zones (default 1)",

@@ -131,6 +131,10 @@ _G.CreateSettingsListSectionHeaderInitializer = function(t) return { header = t 
 _G.Minimap = newObj(); Minimap.GetWidth = function() return 140 end; Minimap.GetCenter = function() return 0, 0 end
 _G.GameTooltip = newObj()
 _G.IsShiftKeyDown = function() return false end
+local alt = false
+_G.IsAltKeyDown = function() return alt end
+local canvasHandler
+WorldMapFrame.AddCanvasClickHandler = function(_, fn) canvasHandler = fn end
 _G.GetCursorPosition = function() return 0, 0 end
 _G.C_AddOns = { GetAddOnMetadata = function() return "0.2.0-dev" end }
 _G.date = os.date
@@ -218,6 +222,16 @@ local joined = table.concat(SafePassageDB.devlog, "\n")
 check("log has session start and init lines", joined:find("session start", 1, true) and joined:find("init: resolved", 1, true))
 check("log records plans", joined:find("plan: to", 1, true) ~= nil)
 check("log records option changes", joined:find("options: dangerWeight = 2.5", 1, true) ~= nil)
+
+-- Alt-click on the world map routes there and sets the pin.
+check("map click handler registered", canvasHandler ~= nil)
+check("map button exists", _G.SafePassageMapButton ~= nil)
+alt = true
+local consumed = canvasHandler(nil, "LeftButton", 0.4, 0.6)
+alt = false
+check("alt-click is consumed", consumed == true)
+check("alt-click sets the pin", waypoint and waypoint.uiMapID == idOf["Duskwood"] and math.abs(waypoint.position.x - 0.4) < 1e-9)
+check("plain click is left alone", canvasHandler(nil, "LeftButton", 0.1, 0.1) == false)
 
 -- Ticker runs without error; slash commands run without error.
 for _ = 1, 16 do __tick() end

@@ -107,6 +107,23 @@ function Trails:Factor(c, x, y)
   return 1
 end
 
+-- Whether any trail, near-trail or bad cell could fall inside a box (for the engine's hazard check).
+function Trails:Charged(c, minX, minY, maxX, maxY)
+  local cells, bad = self.store.cells[c], self.store.bad[c]
+  if not cells and not bad then return false end
+  local pad = NEAR * CELL
+  local x0, y0 = math.floor((minX - pad) / CELL), math.floor((minY - pad) / CELL)
+  local x1, y1 = math.floor((maxX + pad) / CELL), math.floor((maxY + pad) / CELL)
+  for _, t in ipairs({ cells or {}, bad or {} }) do
+    for k in pairs(t) do
+      local cx, cy = k:match("^(%-?%d+):(%-?%d+)$")
+      cx, cy = tonumber(cx), tonumber(cy)
+      if cx and cx >= x0 and cx <= x1 and cy >= y0 and cy <= y1 then return true end
+    end
+  end
+  return false
+end
+
 function Trails:Count(c)
   local n, trail = 0, 0
   for _, v in pairs(self.store.cells[c] or {}) do

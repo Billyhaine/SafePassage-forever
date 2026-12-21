@@ -3,7 +3,17 @@
 local V = "Vendor/ShortestPathForever/"
 _G.C_EncodingUtil = assert(loadfile("tests/nav_encoding.lua"))()
 _G.Enum = { CompressionMethod = { Zlib = 1 } }
-_G.C_Timer = { After = function(_, fn) fn() end }
+local timers = {}
+_G.C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end }
+local function drain(maxFrames)
+  local frames = 0
+  while #timers > 0 and frames < (maxFrames or 100000) do
+    local now = timers; timers = {}
+    for _, fn in ipairs(now) do fn() end
+    frames = frames + 1
+  end
+  return frames
+end
 _G.debugprofilestop = function() return os.clock() * 1000 end
 for line in io.lines(V .. "Nav/Nav.xml") do
   local file = line:match('file="([^"]+)"')
@@ -116,6 +126,39 @@ do
   print(("     closest approach to the bad spot: %.0f yd"):format(d))
   check("route avoids a spot marked bad", d > 60, d)
   ns.trails = nil
+end
+
+-- 5. In-game path: frame-sliced searches through PathJobs, bounded targets, cancelling, budget restored.
+do
+  local from, to = world("Elwynn Forest", 0.42, 0.66), world("Westfall", 0.56, 0.48)   -- Goldshire to Sentinel Hill
+  local flights = {}
+  for i = 1, 40 do   -- many flight masters across the continent, as in game
+    local a = i * 2.4
+    flights[i] = { id = i, c = 0, x = from.x + math.cos(a) * 9000 * i / 40, y = from.y + math.sin(a) * 9000 * i / 40, name = "FP" .. i, faction = 2 }
+  end
+  local ctx = ctxFor("A", 60, from, to); ctx.flights = flights
+  local before = ns.Path.budget
+  local updates, final = 0, nil
+  local t = os.clock()
+  ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(route) updates = updates + 1; final = route end)
+  check("budget raised while waiting", ns.Path.budget == 12, ns.Path.budget)
+  local frames = drain()
+  print(("     async plan: %d frames, %.2fs CPU, %d updates"):format(frames, os.clock() - t, updates))
+  check("async plan delivers a route", final ~= nil and updates >= 1)
+  local pts = 0
+  for _, leg in ipairs(final and final.legs or {}) do if leg.points then pts = pts + #leg.points end end
+  check("async plan delivers terrain paths", pts > 10, pts)
+  check("budget restored afterwards", ns.Path.budget == before, ns.Path.budget)
+  check("no searches left running", not ns.Walk.Busy())
+
+  -- A new plan cancels the old one's searches; only the newest plan's answer lands.
+  local first, second = 0, 0
+  ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function() first = first + 1 end)
+  ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function() second = second + 1 end)
+  drain()
+  check("replaced plan stays silent", first == 0, first)
+  check("newest plan answers", second >= 1, second)
+  check("nothing left running after replacement", not ns.Walk.Busy())
 end
 
 print(("%d passed, %d failed"):format(passed, failed))

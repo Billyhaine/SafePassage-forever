@@ -30,7 +30,7 @@ local function tooltip(owner)
   GameTooltip:AddLine("Left-click: settings", 1, 1, 1)
   GameTooltip:AddLine("Right-click: route to your map pin", 1, 1, 1)
   GameTooltip:AddLine("Shift-click: clear the route", 1, 1, 1)
-  GameTooltip:AddLine("Ctrl-click the world map to drop a pin.", 0.7, 0.7, 0.7)
+  GameTooltip:AddLine("On the world map, Alt-click a spot to route there.", 0.7, 0.7, 0.7)
   GameTooltip:Show()
 end
 

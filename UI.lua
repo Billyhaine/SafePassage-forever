@@ -69,7 +69,63 @@ function UI.RedrawMap()
   end
 end
 
+-- Routing from the map: Alt-click anywhere routes there; the SafePassage button on the map routes to
+-- your map pin, or clears the route when one is shown.
+local function mapClick(mapID, x, y)
+  if not mapID or not x then return end
+  if ns.Log then ns.Log("map", "alt-click on map %d at %.3f, %.3f", mapID, x, y) end
+  ns.RouteToMapPoint(mapID, x, y, nil, true)
+end
+
+local function initMapRouting()
+  if WorldMapFrame.AddCanvasClickHandler then
+    WorldMapFrame:AddCanvasClickHandler(function(_, mouse, cx, cy)
+      if mouse == "LeftButton" and IsAltKeyDown() then
+        mapClick(WorldMapFrame:GetMapID(), cx, cy)
+        return true
+      end
+      return false
+    end)
+  elseif WorldMapFrame.ScrollContainer then
+    WorldMapFrame.ScrollContainer:HookScript("OnMouseUp", function(_, mouse)
+      if mouse == "LeftButton" and IsAltKeyDown() then
+        local x, y = WorldMapFrame:GetNormalizedCursorPosition()
+        mapClick(WorldMapFrame:GetMapID(), x, y)
+      end
+    end)
+  end
+
+  local parent = WorldMapFrame.ScrollContainer or WorldMapFrame
+  local b = CreateFrame("Button", "SafePassageMapButton", parent)
+  b:SetSize(30, 30)
+  b:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, -8)
+  b:SetFrameStrata("HIGH")
+  local icon = b:CreateTexture(nil, "ARTWORK")
+  icon:SetTexture("Interface\\AddOns\\SafePassage\\media\\Icon")
+  icon:SetAllPoints()
+  b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+  b:RegisterForClicks("AnyUp")
+  b:SetScript("OnClick", function()
+    if route then
+      SlashCmdList.SAFEPASSAGE("clear")
+    elseif C_Map.HasUserWaypoint() then
+      SlashCmdList.SAFEPASSAGE("")
+    else
+      ns.Print("Alt-click a spot on the map to route there.")
+    end
+  end)
+  b:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("SafePassage")
+    GameTooltip:AddLine(route and "Click: clear the route" or "Click: route to your map pin", 1, 1, 1)
+    GameTooltip:AddLine("Alt-click the map: route to that spot", 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
 function UI.InitMap()
+  initMapRouting()
   local canvas = WorldMapFrame:GetCanvas()
   overlay = CreateFrame("Frame", nil, canvas)
   overlay:SetAllPoints(canvas)

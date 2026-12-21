@@ -11,7 +11,7 @@ ns.Walk = Walk
 local function log(...) if ns.Log then ns.Log(...) end end
 local function ms() return ns.Ms and ns.Ms() or 0 end
 local ZONE_CAP, TOWN_COST = 6, 6       -- same scale as Shortest Path Forever's own hazards
-local ROAD_FACTOR = 1.5                -- an off-road yard costs this many road yards when choosing a walk
+local ROAD_FACTOR = nil                -- set below to the engine's baked off-road weight (fastest searches)
 
 local function segDist(px, py, ax, ay, bx, by)
   local vx, vy = bx - ax, by - ay
@@ -92,14 +92,35 @@ function Walk.Hazards(danger, exempt)
     return worst
   end
 
+  -- Whether a box holds anything that costs extra. The engine skips its slower hazard-priced search in boxes
+  -- that answer no, so this matters for speed. Zones are checked at the corners, edges' midpoints and centre.
+  local chargedMemo = {}
+  local function Charged(map, minX, minY, maxX, maxY)
+    local k = map .. ":" .. math.floor(minX) .. ":" .. math.floor(minY) .. ":" .. math.floor(maxX) .. ":" .. math.floor(maxY)
+    local v = chargedMemo[k]
+    if v ~= nil then return v end
+    v = Near(map, minX, minY, maxX, maxY)
+    if not v then
+      local mx, my = (minX + maxX) / 2, (minY + maxY) / 2
+      for _, p in ipairs({ { minX, minY }, { maxX, minY }, { minX, maxY }, { maxX, maxY }, { mx, my },
+        { mx, minY }, { mx, maxY }, { minX, my }, { maxX, my } }) do
+        local zone = danger:Zone(map, p[1], p[2])
+        if zone and factorForZone(zone) > 1 then v = true break end
+      end
+    end
+    if not v and trails and trails:Charged(map, minX, minY, maxX, maxY) then v = true end
+    chargedMemo[k] = v
+    return v
+  end
+
   return {
     key = ("sp:%s:%d:%s:%s:%d"):format(enemy, level, tostring(weight), tostring(avoid), ns.trailsVersion or 0),
     Point = Point,
     Near = Near,
     Chord = Chord,
-    Charged = function() return true end,   -- conservative: always sample
+    Charged = Charged,
     roads = true,
-    roadFactor = ROAD_FACTOR,
+    roadFactor = ROAD_FACTOR or (ns.PathGrid and ns.PathGrid.OFFROAD) or 1.5,
   }
 end
 
@@ -121,14 +142,30 @@ end
 -- Planning: fetch walking costs for the router's nodes, solve, then fetch each walk leg's path.
 -- `run` chooses synchronous (tests) or frame-sliced (in game) searches.
 ---------------------------------------------------------------------------------------------
+-- Searching to every node on a continent takes tens of seconds in game, so each search only targets the
+-- nodes that matter at its end: the NEAREST nearest stops, plus the far end itself when it's in walking range.
+-- Other walks fall back to the router's straight-line estimate.
+Walk.NEAREST = 8
+Walk.WALK_RANGE = 3000
+
 local function costsFor(state, origin, reverse, hazards, run, done)
   if not Walk.HasData(origin.c) then return done(nil) end
-  local targets, index = {}, {}
+  local other = reverse and state.start or state.dest
+  local cands = {}
   for _, n in ipairs(state.nodes) do
-    if n ~= origin and n.c == origin.c then
-      targets[#targets + 1] = n
-      index[#targets] = n.index
+    if n ~= origin and n ~= other and n.c == origin.c and n.kind ~= "hearth" then
+      cands[#cands + 1] = { n = n, d = ns.Router.dist(n, origin) }
     end
+  end
+  table.sort(cands, function(a, b) return a.d < b.d end)
+  local targets, index = {}, {}
+  for i = 1, math.min(Walk.NEAREST, #cands) do
+    targets[#targets + 1] = cands[i].n
+    index[#targets] = cands[i].n.index
+  end
+  if other.c == origin.c and ns.Router.dist(other, origin) <= Walk.WALK_RANGE then
+    targets[#targets + 1] = other
+    index[#targets] = other.index
   end
   if #targets == 0 then return done({}) end
   local t = ms()
@@ -152,7 +189,9 @@ function Walk.Plan(ctx, run, onRoute)
   local state = ns.Router.Plan(setmetatable({ nodesOnly = true }, { __index = ctx }))
   local hazards = Walk.Hazards(state.danger, state.exempt)
   costsFor(state, state.start, false, hazards, run, function(fromStart)
-    costsFor(state, state.dest, true, hazards, run, function(toDest)
+    -- Costs to the destination come from a forward search out of it: walking costs are close to symmetric,
+    -- and the engine's reverse search can't use its shortcut links, which made it many times slower.
+    costsFor(state, state.dest, false, hazards, run, function(toDest)
       ctx.walk = { fromStart = fromStart, toDest = toDest }
       local route, err = ns.Router.Plan(ctx)
       if route then
@@ -191,20 +230,63 @@ Walk.syncRunner = {
   path = function(a, b, hazards, cb) cb((Walk.PathSync(a, b, hazards))) end,
 }
 
--- In game: the engine's own frame-sliced jobs (PathJobs.lua). Only the latest plan's callbacks land.
-local generation = 0
+-- In game: the engine's own frame-sliced jobs (PathJobs.lua). A new runner cancels the previous runner's
+-- searches, so only the latest plan's work runs. While a plan is waiting for its first answers the engine gets
+-- a larger slice of each frame (as Shortest Path Forever does), and drops back once the plan settles.
+local WAIT_BUDGET = 12
+local generation, jobs, normalBudget = 0, {}, nil
+
+function Walk.Busy() return #jobs > 0 end
+
+local function settle()
+  if #jobs == 0 and normalBudget and ns.Path then
+    ns.Path.budget = normalBudget
+    normalBudget = nil
+  end
+end
+
+function Walk.CancelAll()
+  for _, job in ipairs(jobs) do
+    if ns.Path and ns.Path.Cancel then pcall(ns.Path.Cancel, job) end
+  end
+  if #jobs > 0 then log("walk", "cancelled %d unfinished searches", #jobs) end
+  jobs = {}
+  settle()
+end
+
 function Walk.AsyncRunner()
+  Walk.CancelAll()
   generation = generation + 1
   local mine = generation
-  local function live(cb) return function(...) if mine == generation then cb(...) end end end
+  if ns.Path and not normalBudget then
+    normalBudget = ns.Path.budget
+    ns.Path.budget = WAIT_BUDGET
+  end
+  local function track(job)
+    jobs[#jobs + 1] = job
+    return job
+  end
+  local function finish(job)
+    for i, j in ipairs(jobs) do if j == job then table.remove(jobs, i) break end end
+    settle()
+  end
+  local function live(cb)
+    local job
+    return function(...)
+      if job then finish(job) end
+      if mine == generation then cb(...) end
+    end, function(j) job = j end
+  end
   return {
     many = function(origin, targets, hazards, reverse, cb)
       local pts = {}
       for i, t in ipairs(targets) do pts[i] = point(t) end
-      ns.Path.FindMany(origin.c, point(origin), pts, live(function(costs, reason) cb(costs, reason) end), false, reverse, nil, hazards)
+      local fn, bind = live(function(costs, reason) cb(costs, reason) end)
+      bind(track(ns.Path.FindMany(origin.c, point(origin), pts, fn, false, reverse, nil, hazards)))
     end,
     path = function(a, b, hazards, cb)
-      ns.Path.Find(a.c, point(a), point(b), live(function(points, cost) cb(points, cost) end), false, hazards)
+      local fn, bind = live(function(points, cost) cb(points, cost) end)
+      bind(track(ns.Path.Find(a.c, point(a), point(b), fn, false, hazards)))
     end,
   }
 end
