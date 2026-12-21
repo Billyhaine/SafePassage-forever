@@ -254,7 +254,8 @@ function Router.Plan(ctx)
   local function walkCost(u, v)
     if u.c ~= v.c then return nil end
     if walk then
-      local y
+      local y = walk.pairs and walk.pairs[u.index * 4096 + v.index]
+      if y then return y / runSpeed end
       if u == start and walk.fromStart then y = walk.fromStart[v.index] end
       if y == nil and v == dest and walk.toDest then y = walk.toDest[u.index] end
       if y == false then return nil end

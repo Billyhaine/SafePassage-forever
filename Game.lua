@@ -152,19 +152,21 @@ function Game.ScanTaxiPositions()
   end
 end
 
--- At a flight master: every node that is not Unreachable is known.
+-- At a flight master: every node on this continent that is not Unreachable is known. (The other continent's
+-- flight paths are learned at a flight master there.)
 function Game.OnTaxiMapOpened()
   local mapID = GetTaxiMapID and GetTaxiMapID()
   if not mapID or not C_TaxiMap.GetAllTaxiNodes then return end
   local nodes = C_TaxiMap.GetAllTaxiNodes(mapID)
   local unreachable = Enum.FlightPathState and Enum.FlightPathState.Unreachable or 2
-  local count = 0
   SafePassageCharDB.flightsSeen = true
+  local count = 0
   for _, n in ipairs(nodes or {}) do
     if n.state ~= unreachable then SafePassageCharDB.known[n.nodeID] = true; count = count + 1 end
     if n.position and not SafePassageDB.taxi[n.nodeID] then storeNode(n.nodeID, mapID, n.position, n.name) end
   end
   if ns.Log then ns.Log("taxi", "flight map %s opened: %d of %d nodes known", tostring(mapID), count, #(nodes or {})) end
+  if ns.Plan then ns.Plan() end   -- replan with the flights just learned
 end
 
 -- Only the flight masters a flight master's map has shown as reachable; none until this character opens one.

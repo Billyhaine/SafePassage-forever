@@ -180,6 +180,122 @@ function Walk.NearestRoad(map, x, y, maxYards, tx, ty)
   return { c = map, x = st.x0 + (best[1] + 0.5) * cs, y = st.y0 + (best[2] + 0.5) * cs, name = "road" }
 end
 
+-- Zone borders run along mountain ridges, crossed by roads at the passes: a walk may follow the ground over a ridge
+-- the game's walking map allows but nobody would take (Dun Morogh straight down into the Wetlands). A walk found to
+-- leave one zone for another away from a road is searched again with the borders priced high except near roads.
+Walk.BORDER_BAND = 64     -- yards: a square next to another zone's
+Walk.BORDER_ROAD = 60     -- a crossing this close to a road is a pass
+Walk.BORDER_FACTOR = 40
+
+-- Capital cities have maps of their own; their gates aren't ridges, so they count as the zone around them.
+local CITY_ZONE = { [1453] = 1429, [1455] = 1426, [1454] = 1411, [1456] = 1412, [1457] = 1438, [1458] = 1420 }
+
+-- The zone map id under a world point, from the client's answers baked per 64-yard square
+-- (Vendor/ShortestPathForever/Data/ZoneCells.lua): a table lookup where C_Map costs several calls.
+local ZONE_CELL = 64
+local zoneColumns = {}
+function Walk.ZoneId(map, x, y)
+  local grid = ns.ZoneCells and ns.ZoneCells[map]
+  if not grid then return nil end
+  local i, j = math.floor(x / ZONE_CELL), math.floor(y / ZONE_CELL)
+  local columns = zoneColumns[map]
+  if not columns then columns = {}; zoneColumns[map] = columns end
+  local runs = columns[i]
+  if runs == nil then
+    local text = grid.columns[i - grid.i0 + 1]
+    runs = false
+    if text then
+      runs = {}
+      local at = grid.j0
+      for zone, count in text:gmatch("(%d+) (%d+)") do
+        at = at + tonumber(count)
+        runs[#runs + 1], runs[#runs + 2] = at, tonumber(zone)
+      end
+    end
+    columns[i] = runs
+  end
+  if not runs or j < grid.j0 then return nil end
+  for k = 1, #runs, 2 do
+    if j < runs[k] then
+      local z = runs[k + 1]
+      if z == 0 then return nil end
+      return CITY_ZONE[z] or z
+    end
+  end
+  return nil
+end
+
+-- Whether a point is on a zone border (its square or a neighbouring one is another zone) away from any road.
+function Walk.BorderCheck()
+  local memo = {}
+  local function offRoadBorder(map, x, y)
+    local k = map .. ":" .. math.floor(x / 16) .. ":" .. math.floor(y / 16)
+    local v = memo[k]
+    if v ~= nil then return v end
+    v = false
+    local z = Walk.ZoneId(map, x, y)
+    if z then
+      local B = Walk.BORDER_BAND
+      for _, d in ipairs({ { B, 0 }, { -B, 0 }, { 0, B }, { 0, -B } }) do
+        local o = Walk.ZoneId(map, x + d[1], y + d[2])
+        if o and o ~= z then v = true break end
+      end
+      if v and Walk.NearestRoad(map, x, y, Walk.BORDER_ROAD) then v = false end
+    end
+    memo[k] = v
+    return v
+  end
+  return offRoadBorder
+end
+
+-- Where a drawn walk crosses into another zone away from a road, or nil.
+function Walk.OffRoadCrossing(points)
+  if not points or #points < 2 then return nil end
+  local c = points[1].c or points[1].map or 0
+  local prevZone
+  for i = 2, #points do
+    local a, b = points[i - 1], points[i]
+    local len = math.sqrt((b.x - a.x) ^ 2 + (b.y - a.y) ^ 2)
+    local steps = math.max(1, math.ceil(len / 20))
+    for s = 0, steps do
+      local x, y = a.x + (b.x - a.x) * s / steps, a.y + (b.y - a.y) * s / steps
+      local z = Walk.ZoneId(c, x, y)
+      if z and prevZone and z ~= prevZone and not Walk.NearestRoad(c, x, y, Walk.BORDER_ROAD) then
+        return { c = c, x = x, y = y, from = prevZone, to = z }
+      end
+      if z then prevZone = z end
+    end
+  end
+  return nil
+end
+
+-- The same hazards, with off-road zone borders priced BORDER_FACTOR times.
+function Walk.BorderHazards(base)
+  local offRoad = Walk.BorderCheck()
+  local h = {}
+  for k, v in pairs(base) do h[k] = v end
+  h.key = base.key .. ":borders"
+  h.Point = function(map, x, y)
+    local f = base.Point(map, x, y)
+    if offRoad(map, x, y) then f = f * Walk.BORDER_FACTOR end
+    return f
+  end
+  h.Near = function() return true end
+  h.Chord = function(map, ax, ay, bx, by)
+    local f = base.Chord(map, ax, ay, bx, by)
+    local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+    local steps = math.max(1, math.ceil(len / 20))
+    for s = 0, steps do
+      if offRoad(map, ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps) then
+        return math.max(f, Walk.BORDER_FACTOR)
+      end
+    end
+    return f
+  end
+  h.Charged = function() return true end
+  return h
+end
+
 -- The drawn path for a walk: via the roads when both ends have one nearby and the walk is long enough.
 function Walk.LegPath(run, a, b, hazards, cb)
   local ra, rb
@@ -323,43 +439,87 @@ end
 
 -- onRoute(route, err, final) is called once the route is chosen, and again with final = true when the real
 -- walking paths have arrived (legs carry .points).
+local function pathLength(pts)
+  local n = 0
+  for i = 2, #pts do n = n + math.sqrt((pts[i].x - pts[i - 1].x) ^ 2 + (pts[i].y - pts[i - 1].y) ^ 2) end
+  return n
+end
+
+local function setPoints(leg, points)
+  if points and #points > 1 then
+    leg.points = {}
+    for i, p in ipairs(points) do leg.points[i] = { c = leg.from.c, x = p.x, y = p.y } end
+  end
+end
+
+Walk.BORDER_ATTEMPTS = 3   -- times the route may be chosen again after a walk had to go round a ridge
+
 function Walk.Plan(ctx, run, onRoute)
   local state = ns.Router.Plan(setmetatable({ nodesOnly = true }, { __index = ctx }))
   local hazards = Walk.Hazards(state.danger, state.exempt)
+  local borderHazards
   costsFor(state, state.start, false, hazards, run, function(fromStart)
     -- Costs to the destination come from a forward search out of it: walking costs are close to symmetric,
     -- and the engine's reverse search can't use its shortcut links, which made it many times slower.
     costsFor(state, state.dest, false, hazards, run, function(toDest)
-      ctx.walk = { fromStart = fromStart, toDest = toDest }
-      local route, err = ns.Router.Plan(ctx)
-      if route then
-        local kinds = {}
-        for i, leg in ipairs(route.legs) do kinds[i] = leg.kind end
-        log("walk", "route: %s, %.0f s", table.concat(kinds, " > "), route.total)
-      else
-        log("walk", "no route: %s", tostring(err))
-      end
-      if not route then return onRoute(nil, err, true) end
-      local walks = {}
-      for _, leg in ipairs(route.legs) do
-        if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then walks[#walks + 1] = leg end
-      end
-      -- onRoute(route, err, final): final once every walk has its terrain path.
-      onRoute(route, nil, #walks == 0)
-      local pending = #walks
-      for _, leg in ipairs(walks) do
-        local t = ms()
-        Walk.LegPath(run, leg.from, leg.to, hazards, function(points, cost)
-          log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
-            points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
-          if points and #points > 1 then
-            leg.points = {}
-            for i, p in ipairs(points) do leg.points[i] = { c = leg.from.c, x = p.x, y = p.y } end
-          end
+      ctx.walk = { fromStart = fromStart, toDest = toDest, pairs = {} }
+      local function solve(attempt)
+        local route, err = ns.Router.Plan(ctx)
+        if route then
+          local kinds = {}
+          for i, leg in ipairs(route.legs) do kinds[i] = leg.kind end
+          log("walk", "route: %s, %.0f s", table.concat(kinds, " > "), route.total)
+        else
+          log("walk", "no route: %s", tostring(err))
+        end
+        if not route then return onRoute(nil, err, true) end
+        local walks = {}
+        for _, leg in ipairs(route.legs) do
+          if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then walks[#walks + 1] = leg end
+        end
+        -- onRoute(route, err, final): final once every walk has its terrain path.
+        onRoute(route, nil, #walks == 0)
+        local pending, changed = #walks, false
+        local function oneDone()
           pending = pending - 1
-          if pending == 0 then onRoute(route, nil, true) end
-        end)
+          if pending > 0 then return end
+          if changed and attempt < Walk.BORDER_ATTEMPTS then return solve(attempt + 1) end
+          onRoute(route, nil, true)
+        end
+        for _, leg in ipairs(walks) do
+          local t = ms()
+          Walk.LegPath(run, leg.from, leg.to, hazards, function(points, cost)
+            log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
+              points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
+            local cross = Walk.OffRoadCrossing(points)
+            if not cross then
+              setPoints(leg, points)
+              return oneDone()
+            end
+            -- Over a ridge between zones: walk it again keeping to the passes, and if that is much longer, let the
+            -- route be chosen again with the longer walk (a flight may now be quicker).
+            log("walk", "path leaves zone %s for %s off any road at (%.0f, %.0f); searching again by the passes",
+              tostring(cross.from), tostring(cross.to), cross.x, cross.y)
+            borderHazards = borderHazards or Walk.BorderHazards(hazards)
+            local t2 = ms()
+            run.path(leg.from, leg.to, borderHazards, function(p2)
+              if not p2 or #p2 < 2 then
+                setPoints(leg, points)
+                return oneDone()
+              end
+              local ratio = pathLength(p2) / math.max(1, pathLength(points))
+              log("walk", "by the passes: %d points, %.1fx as long, %.0f ms", #p2, ratio, ms() - t2)
+              setPoints(leg, p2)
+              if ratio > 1.1 and type(cost) == "number" then
+                ctx.walk.pairs[leg.from.index * 4096 + leg.to.index] = cost * ratio
+                changed = true
+              end
+              oneDone()
+            end)
+          end)
+        end
       end
+      solve(1)
     end)
   end)
 end

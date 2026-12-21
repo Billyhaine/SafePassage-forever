@@ -21,7 +21,7 @@ for line in io.lines(V .. "Nav/Nav.xml") do
 end
 local ns = {}
 for _, f in ipairs({ "Data.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua",
-  V .. "Data/RoadCells.lua", V .. "Data/RoadEdges.lua", V .. "Routing/PathCeiling.lua",
+  V .. "Data/RoadCells.lua", V .. "Data/RoadEdges.lua", V .. "Data/ZoneCells.lua", V .. "Routing/PathCeiling.lua",
   V .. "Routing/PathGrid.lua", V .. "Routing/Path.lua", V .. "Routing/PathJobs.lua", "Walk.lua" }) do
   assert(loadfile(f))("SafePassage", ns)
 end
@@ -147,6 +147,29 @@ do
   local r = plan(world("Dun Morogh", 0.48, 0.53))
   check("replan after moving searches only from you", searches == 1, searches)
   check("replan still finds a route", r ~= nil)
+end
+
+-- 4c. Ironforge to the middle of the Wetlands: the ground allows a walk straight down the ridge, but nobody takes
+-- it; the walk goes round by Loch Modan and Dun Algaz, and with flights known, flying is quicker.
+do
+  local from, to = { c = 0, x = -4823, y = -1155 }, { c = 0, x = -3238, y = -2444 }
+  local c = ctxFor("A", 36, from, to)
+  local r; local t = os.clock()
+  ns.Walk.Plan(c, ns.Walk.syncRunner, function(x, _, final) if final then r = x end end)
+  local secs = os.clock() - t
+  local leg = r and r.legs[#r.legs]
+  local viaLoch = false
+  for _, p in ipairs(leg and leg.points or {}) do if ns.Walk.ZoneId(0, p.x, p.y) == 1432 then viaLoch = true end end
+  check(("walk from Ironforge goes round by Loch Modan (%.2fs)"):format(secs), viaLoch)
+  check("no off-road ridge crossing left", leg and ns.Walk.OffRoadCrossing(leg.points) == nil)
+  c = ctxFor("A", 36, from, to)
+  c.flights = { { id = 6, name = "Ironforge", c = 0, x = -4821.8, y = -1155.4, faction = 2 },
+    { id = 7, name = "Menethil Harbor", c = 0, x = -3792.3, y = -783.3, faction = 2 } }
+  r = nil
+  ns.Walk.Plan(c, ns.Walk.syncRunner, function(x, _, final) if final then r = x end end)
+  local kinds = {}
+  for i, l in ipairs(r and r.legs or {}) do kinds[i] = l.kind end
+  check("with the Menethil flight known, the route flies", table.concat(kinds, ","):find("flight") ~= nil, table.concat(kinds, ","))
 end
 
 -- 5. In-game path: frame-sliced searches through PathJobs, bounded targets, cancelling, budget restored.
