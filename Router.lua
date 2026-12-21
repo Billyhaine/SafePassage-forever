@@ -146,7 +146,7 @@ Router.Danger = Danger
 --   start, dest            positions ({c,x,y,name})
 --   faction ("A"/"H"), level, runSpeed (yd/s), now (server seconds)
 --   flights                 { {id, c, x, y, name, faction(0/1/2)} } known flight masters only
---   transports              { {key, kind, faction, ride, period, a={c,x,y,name}, b={...}} }
+--   transports              { {key, kind, faction, ride, period, oneway?, a={c,x,y,name}, b={...}} }
 --   hearth                  {c,x,y,name} or nil (only pass it when the hearthstone is ready)
 --   towns                   { {c,x,y,r,faction,name} }
 --   zoneAt(c, x, y)         -> zone name or nil
@@ -193,7 +193,9 @@ function Router.Plan(ctx)
       transportEdges[na.index] = transportEdges[na.index] or {}
       transportEdges[nb.index] = transportEdges[nb.index] or {}
       table.insert(transportEdges[na.index], { to = nb, t = t, dirKey = t.key .. ">b" })
-      table.insert(transportEdges[nb.index], { to = na, t = t, dirKey = t.key .. ">a" })
+      if not t.oneway then  -- a loop with more than two stops only runs one way between a pair
+        table.insert(transportEdges[nb.index], { to = na, t = t, dirKey = t.key .. ">a" })
+      end
     end
   end
 

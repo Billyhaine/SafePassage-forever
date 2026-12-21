@@ -66,7 +66,12 @@ function Game.ZoneID(name)
   return zoneIDs[name]
 end
 
+local NOUN_FALLBACK = "Unknown"
 local function resolvePlace(p)
+  if p.c then  -- already in world yards (TransportData.lua); unnamed ends take their zone's name
+    local name = p.name or ((Game.ZoneAt(p.c, p.x, p.y) or NOUN_FALLBACK) .. " " .. (p.noun or "dock"))
+    return { c = p.c, x = p.x, y = p.y, name = name }
+  end
   local id = Game.ZoneID(p.zone)
   if not id then return nil end
   local w = Game.ToWorld(id, p.x, p.y)
@@ -111,7 +116,7 @@ function Game.ResolveStatic()
     local a, b = resolvePlace(t.a), resolvePlace(t.b)
     if a and b then
       table.insert(Game.transports, { key = t.key, kind = t.kind, faction = t.faction,
-        ride = t.ride, period = t.period, a = a, b = b })
+        ride = t.ride, period = t.period, oneway = t.oneway, route = t.route, a = a, b = b })
     else
       table.insert(Game.unresolved, t.key)
     end
@@ -267,7 +272,7 @@ function Game.TrackRides(onObservation)
       for _, t in ipairs(Game.transports) do
         local dir
         if t.a.name == lastDock.name and t.b.name == dock.name then dir = ">b"
-        elseif t.b.name == lastDock.name and t.a.name == dock.name then dir = ">a" end
+        elseif not t.oneway and t.b.name == lastDock.name and t.a.name == dock.name then dir = ">a" end
         if dir then
           local ride = now - lastDock.leftAt
           if ns.schedule:AddDeparture(t.key .. dir, lastDock.leftAt, ride) and onObservation then

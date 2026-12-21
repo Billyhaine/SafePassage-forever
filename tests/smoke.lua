@@ -1,7 +1,7 @@
 -- Smoke test: loads the whole addon against a mocked WoW API and exercises the main flows.
 -- Mocks are deliberately simple: each zone is a 1000x1000-yard square laid out in a row on
 -- continent 1. Run from the addon folder: lua5.1 tests/smoke.lua
-local Data = (function() local ns = {}; assert(loadfile("Data.lua"))("SafePassage", ns); return ns.Data end)()
+local Data = (function() local ns = {}; assert(loadfile("Data.lua"))("SafePassage", ns); assert(loadfile("TransportData.lua"))("SafePassage", ns); return ns.Data end)()
 
 -- Zone layout ----------------------------------------------------------------------------
 local zoneList, byID = {}, {}
@@ -154,7 +154,7 @@ _G.print = function(s) printed[#printed + 1] = s end
 
 -- Load the addon in TOC order -------------------------------------------------------------
 local ns = {}
-for _, file in ipairs({ "Log.lua", "Data.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Vendor/ShortestPathForever/Data/Teleports.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Options.lua", "MinimapButton.lua", "Main.lua" }) do
+for _, file in ipairs({ "Log.lua", "Data.lua", "TransportData.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Vendor/ShortestPathForever/Data/Teleports.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Options.lua", "MinimapButton.lua", "Main.lua" }) do
   assert(loadfile(file))("SafePassage", ns)
 end
 local eventFrame = frames[1]

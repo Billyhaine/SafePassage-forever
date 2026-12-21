@@ -21,7 +21,7 @@ While you're on foot, SafePassage notes the ground you walk (in 40-yard cells). 
 - Walks between two intermediate stops (say, from a dock to a flight master) are still costed in a straight line; walks from your position and to the destination use real terrain.
 - Multi-floor places (Undercity, cave levels) aren't handled the way Shortest Path Forever handles them.
 - Flights are timed by distance, and every pair of known flight masters on a continent counts as connected. The real taxi network isn't modelled.
-- Zone level ranges, town positions, dock positions and default boat timings are from the original game. Forever-only places (Stormwind Harbor, Zephras Isle, the Skyborne portal) aren't included yet. Everything needs checking in game; `/sp status` lists any place the client couldn't find.
+- Boats and zeppelins, including Forever's new crossings (Stormwind Harbor to Auberdine, Menethil–Southshore–Auberdine, the Feathermoon ferry, Steamwheedle Port to Riverglades, and the zeppelins to Zephras Isle), come from Shortest Path Forever's timetable. Zone level ranges and town positions are from the original game, and the Skyborne portal isn't included yet. Everything needs checking in game; `/sp status` lists any place the client couldn't find.
 - Zones are matched by English name, so other client languages need localised names.
 - Shared timetables assume everyone sees the same boat cycle. Layers or connected realms may break this.
 - No sharing inside instances, which Midnight-era rules block.

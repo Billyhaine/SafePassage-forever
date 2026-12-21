@@ -102,6 +102,20 @@ do
   check("dedupe repeat departure", sched:AddDeparture("test-boat>b", 745, 150) == false)
 end
 
+-- 4b. A one-way leg of a loop is only offered in its direction of travel.
+do
+  local ctx = base()
+  ctx.dest = { c = 2, x = 500, y = 500, name = "Other continent" }
+  ctx.transports = { { key = "loop", kind = "boat", faction = "N", ride = 150, period = 300, oneway = true,
+    a = { c = 2, x = 400, y = 500, name = "Dock B" }, b = { c = 1, x = 1200, y = 6000, name = "Dock A" } } }
+  ctx.schedule = ns.Schedule.new({})
+  local r = ns.Router.Plan(ctx)
+  check("one-way boat not taken backwards", not r or not kinds(r):find("boat"), r and kinds(r))
+  ctx.transports[1].a, ctx.transports[1].b = ctx.transports[1].b, ctx.transports[1].a
+  r = ns.Router.Plan(ctx)
+  check("one-way boat taken forwards", r and kinds(r) == "walk,boat,walk", r and kinds(r))
+end
+
 -- 5. Period refinement.
 do
   local s = ns.Schedule.new({})

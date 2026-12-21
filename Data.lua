@@ -115,28 +115,9 @@ Data.towns = {
 
 -- Transports. Each runs both ways. ride/period in seconds are starting defaults;
 -- Schedule.lua replaces them with observed values once rides have been recorded.
+-- Boats and zeppelins come from TransportData.lua (generated from Shortest Path Forever's timetable), which
+-- adds to this list. The tram is ours.
 Data.transports = {
-  { key = "menethil-theramore", kind = "boat", faction = "A", ride = 150, period = 330,
-    a = { name = "Menethil Harbor dock", zone = "Wetlands", x = 0.046, y = 0.571 },
-    b = { name = "Theramore dock", zone = "Dustwallow Marsh", x = 0.715, y = 0.564 } },
-  { key = "menethil-auberdine", kind = "boat", faction = "A", ride = 150, period = 330,
-    a = { name = "Menethil Harbor dock", zone = "Wetlands", x = 0.046, y = 0.571 },
-    b = { name = "Auberdine dock", zone = "Darkshore", x = 0.324, y = 0.438 } },
-  { key = "auberdine-ruttheran", kind = "boat", faction = "A", ride = 90, period = 240,
-    a = { name = "Auberdine dock", zone = "Darkshore", x = 0.333, y = 0.400 },
-    b = { name = "Rut'theran Village dock", zone = "Teldrassil", x = 0.549, y = 0.968 } },
-  { key = "bootybay-ratchet", kind = "boat", faction = "N", ride = 150, period = 330,
-    a = { name = "Booty Bay dock", zone = "Stranglethorn Vale", x = 0.259, y = 0.731 },
-    b = { name = "Ratchet dock", zone = "The Barrens", x = 0.637, y = 0.386 } },
-  { key = "orgrimmar-undercity", kind = "zeppelin", faction = "H", ride = 120, period = 300,
-    a = { name = "Orgrimmar zeppelin tower", zone = "Durotar", x = 0.506, y = 0.126 },
-    b = { name = "Undercity zeppelin tower", zone = "Tirisfal Glades", x = 0.607, y = 0.588 } },
-  { key = "orgrimmar-gromgol", kind = "zeppelin", faction = "H", ride = 120, period = 300,
-    a = { name = "Orgrimmar zeppelin tower", zone = "Durotar", x = 0.506, y = 0.126 },
-    b = { name = "Grom'gol zeppelin tower", zone = "Stranglethorn Vale", x = 0.314, y = 0.291 } },
-  { key = "undercity-gromgol", kind = "zeppelin", faction = "H", ride = 120, period = 300,
-    a = { name = "Undercity zeppelin tower", zone = "Tirisfal Glades", x = 0.619, y = 0.591 },
-    b = { name = "Grom'gol zeppelin tower", zone = "Stranglethorn Vale", x = 0.314, y = 0.291 } },
   { key = "deeprun-tram", kind = "tram", faction = "A", ride = 60, period = 120,
     a = { name = "Deeprun Tram (Stormwind)", zone = "Stormwind City", x = 0.690, y = 0.310 },
     b = { name = "Deeprun Tram (Ironforge)", zone = "Ironforge", x = 0.765, y = 0.512 } },
