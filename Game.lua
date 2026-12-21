@@ -155,10 +155,12 @@ function Game.OnTaxiMapOpened()
   if not mapID or not C_TaxiMap.GetAllTaxiNodes then return end
   local nodes = C_TaxiMap.GetAllTaxiNodes(mapID)
   local unreachable = Enum.FlightPathState and Enum.FlightPathState.Unreachable or 2
+  local count = 0
   for _, n in ipairs(nodes or {}) do
-    if n.state ~= unreachable then SafePassageCharDB.known[n.nodeID] = true end
+    if n.state ~= unreachable then SafePassageCharDB.known[n.nodeID] = true; count = count + 1 end
     if n.position and not SafePassageDB.taxi[n.nodeID] then storeNode(n.nodeID, mapID, n.position, n.name) end
   end
+  if ns.Log then ns.Log("taxi", "flight map %s opened: %d of %d nodes known", tostring(mapID), count, #(nodes or {})) end
 end
 
 function Game.KnownFlights()
@@ -178,6 +180,7 @@ function Game.RecordBind()
   if w then
     w.name = "Hearth: " .. (GetBindLocation() or "inn")
     SafePassageCharDB.hearth = w
+    if ns.Log then ns.Log("hearth", "bind point set: %s c=%d (%.0f, %.0f)", w.name, w.c, w.x, w.y) end
   end
 end
 
@@ -224,23 +227,28 @@ end
 local FOOT_SPEED_MAX = 16        -- yd/s: faster than any mount here means a boat, zeppelin or taxi
 local STILL_END = 60             -- seconds standing still ends a track
 local lastPos, lastMove
+local function endTrack(why)
+  local n = ns.trails:EndTrack()
+  if n > 0 and ns.Log then ns.Log("trails", "track ended (%s): %d cells recorded", why, n) end
+end
 local function trackTrails(w, now)
   local trails = ns.trails
   if not trails then return end
   if not w or UnitOnTaxi("player") or IsInInstance() then
-    trails:EndTrack(); lastPos = nil
+    endTrack("taxi, instance or no position"); lastPos = nil
     return
   end
   if lastPos and lastPos.c == w.c then
     local d = ns.Router.dist(lastPos, w)
     local dt = math.max(1, now - lastPos.t)
     if d / dt > FOOT_SPEED_MAX then
-      trails:EndTrack()
+      endTrack(("moving %.0f yd/s"):format(d / dt))
     elseif d > 2 then
       lastMove = now
       trails:Sample(w.c, w.x, w.y)
     elseif lastMove and now - lastMove > STILL_END then
-      trails:EndTrack()
+      lastMove = nil
+      endTrack("standing still")
     end
   end
   lastPos = { c = w.c, x = w.x, y = w.y, t = now }

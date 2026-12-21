@@ -19,6 +19,7 @@ local function newObj()
     local special = {
       CreateLine = function() local l = newObj(); frames[#frames + 1] = l; return l end,
       CreateFontString = function() local fs = newObj(); fs.text = ""; return fs end,
+      CreateTexture = function() return newObj() end,
       SetText = function(self, s) self.text = s end,
       GetText = function(self) return self.text end,
       Show = function(self) self.shown = true end,
@@ -108,12 +109,38 @@ local popup
 _G.StaticPopup_Show = function(name, a, b) popup = { name = name, a = a, b = b }; return popup end
 _G.YES, _G.NO = "Yes", "No"
 _G.SlashCmdList = {}
+-- Settings API, minimap and tooltip mocks.
+local registered, opened = {}, nil
+_G.Settings = {
+  VarType = { Boolean = "boolean", Number = "number" },
+  RegisterVerticalLayoutCategory = function(name) local cat = { name = name, GetID = function() return 77 end }; return cat, { AddInitializer = function(_, i) registered[#registered + 1] = i end } end,
+  RegisterAddOnSetting = function(cat, var, key, tbl, vt, name, def)
+    local st = { var = var, key = key, tbl = tbl }
+    st.SetValueChangedCallback = function(self, cb) self.cb = cb end
+    st.SetValue = function(self, v) self.tbl[self.key] = v; if self.cb then self.cb(self, v) end end
+    registered[#registered + 1] = st
+    return st
+  end,
+  CreateCheckbox = function() end, CreateSlider = function() end,
+  CreateSliderOptions = function() return { SetLabelFormatter = function() end } end,
+  RegisterAddOnCategory = function(cat) registered.category = cat end,
+  OpenToCategory = function(id) opened = id end,
+}
+_G.CreateSettingsButtonInitializer = function(label) return { label = label } end
+_G.CreateSettingsListSectionHeaderInitializer = function(t) return { header = t } end
+_G.Minimap = newObj(); Minimap.GetWidth = function() return 140 end; Minimap.GetCenter = function() return 0, 0 end
+_G.GameTooltip = newObj()
+_G.IsShiftKeyDown = function() return false end
+_G.GetCursorPosition = function() return 0, 0 end
+_G.C_AddOns = { GetAddOnMetadata = function() return "0.2.0-dev" end }
+_G.date = os.date
+_G.debugstack = function() return "stack" end
 local printed = {}
 _G.print = function(s) printed[#printed + 1] = s end
 
 -- Load the addon in TOC order -------------------------------------------------------------
 local ns = {}
-for _, file in ipairs({ "Data.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Main.lua" }) do
+for _, file in ipairs({ "Log.lua", "Data.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Options.lua", "MinimapButton.lua", "Main.lua" }) do
   assert(loadfile(file))("SafePassage", ns)
 end
 local eventFrame = frames[1]
@@ -168,9 +195,33 @@ local bc = 0
 for _ in pairs(SafePassageDB.trails.bad[1] or {}) do bc = bc + 1 end
 check("/sp bad marks a cell", bc == 1, bc)
 
+-- Settings panel, minimap button and dev log.
+check("settings category registered", registered.category and registered.category.name == "SafePassage")
+local nset, nbtn, danger = 0, 0
+for _, r in ipairs(registered) do
+  if r.var then nset = nset + 1; if r.key == "dangerWeight" then danger = r end end
+  if r.label then nbtn = nbtn + 1 end
+end
+check("settings: 7 options incl. developer echo", nset == 7, nset)
+check("settings: 5 action buttons", nbtn == 5, nbtn)
+danger:SetValue(2.5)
+check("changing a setting updates the option", SafePassageDB.options.dangerWeight == 2.5)
+check("minimap button exists", _G.SafePassageMinimapButton ~= nil)
+for _, l in ipairs(SafePassageDB.devlog) do if l:find("ERROR") then io.write(l, "\n") end end
+SafePassageMinimapButton.scripts.OnClick(SafePassageMinimapButton, "LeftButton")
+check("left-click opens settings", opened == 77, opened)
+SlashCmdList.SAFEPASSAGE("minimap")
+check("/sp minimap hides the button", SafePassageDB.options.showMinimap == false and not SafePassageMinimapButton.shown)
+SlashCmdList.SAFEPASSAGE("minimap")
+check("dev build logs", ns.DEV == true and #SafePassageDB.devlog > 10, #(SafePassageDB.devlog or {}))
+local joined = table.concat(SafePassageDB.devlog, "\n")
+check("log has session start and init lines", joined:find("session start", 1, true) and joined:find("init: resolved", 1, true))
+check("log records plans", joined:find("plan: to", 1, true) ~= nil)
+check("log records option changes", joined:find("options: dangerWeight = 2.5", 1, true) ~= nil)
+
 -- Ticker runs without error; slash commands run without error.
 for _ = 1, 16 do __tick() end
-for _, cmd in ipairs({ "", "hostile", "hostile", "danger 2", "mount", "boats", "status", "bind", "trails", "sharetrails", "sharetrails", "clear", "nonsense" }) do
+for _, cmd in ipairs({ "", "hostile", "hostile", "danger 2", "mount", "boats", "status", "bind", "trails", "sharetrails", "sharetrails", "options", "log", "log 5", "log echo", "log echo", "clear", "nonsense" }) do
   local ok, err = pcall(SlashCmdList.SAFEPASSAGE, cmd)
   check("slash /sp " .. cmd, ok, err)
 end

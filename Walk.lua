@@ -8,6 +8,8 @@ local Data = ns.Data
 local Walk = {}
 ns.Walk = Walk
 
+local function log(...) if ns.Log then ns.Log(...) end end
+local function ms() return ns.Ms and ns.Ms() or 0 end
 local ZONE_CAP, TOWN_COST = 6, 6       -- same scale as Shortest Path Forever's own hazards
 local ROAD_FACTOR = 1.5                -- an off-road yard costs this many road yards when choosing a walk
 
@@ -129,11 +131,17 @@ local function costsFor(state, origin, reverse, hazards, run, done)
     end
   end
   if #targets == 0 then return done({}) end
-  run.many(origin, targets, hazards, reverse, function(costs)
-    local byNode = {}
+  local t = ms()
+  run.many(origin, targets, hazards, reverse, function(costs, reason)
+    local byNode, reach = {}, 0
     if costs then
-      for i, nodeIndex in ipairs(index) do byNode[nodeIndex] = costs[i] end
+      for i, nodeIndex in ipairs(index) do
+        byNode[nodeIndex] = costs[i]
+        if costs[i] then reach = reach + 1 end
+      end
     end
+    log("walk", "%s costs: %d of %d targets reachable in %.0f ms%s", reverse and "to-destination" or "from-start",
+      reach, #targets, ms() - t, reason and (" (" .. tostring(reason) .. ")") or "")
     done(byNode)
   end)
 end
@@ -147,13 +155,23 @@ function Walk.Plan(ctx, run, onRoute)
     costsFor(state, state.dest, true, hazards, run, function(toDest)
       ctx.walk = { fromStart = fromStart, toDest = toDest }
       local route, err = ns.Router.Plan(ctx)
+      if route then
+        local kinds = {}
+        for i, leg in ipairs(route.legs) do kinds[i] = leg.kind end
+        log("walk", "route: %s, %.0f s", table.concat(kinds, " > "), route.total)
+      else
+        log("walk", "no route: %s", tostring(err))
+      end
       onRoute(route, err)
       if not route then return end
       local pending = 0
       for _, leg in ipairs(route.legs) do
         if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then
           pending = pending + 1
-          run.path(leg.from, leg.to, hazards, function(points)
+          local t = ms()
+          run.path(leg.from, leg.to, hazards, function(points, cost)
+            log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
+              points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
             if points and #points > 1 then
               leg.points = {}
               for i, p in ipairs(points) do leg.points[i] = { c = leg.from.c, x = p.x, y = p.y } end
@@ -183,10 +201,10 @@ function Walk.AsyncRunner()
     many = function(origin, targets, hazards, reverse, cb)
       local pts = {}
       for i, t in ipairs(targets) do pts[i] = point(t) end
-      ns.Path.FindMany(origin.c, point(origin), pts, live(function(costs) cb(costs) end), false, reverse, nil, hazards)
+      ns.Path.FindMany(origin.c, point(origin), pts, live(function(costs, reason) cb(costs, reason) end), false, reverse, nil, hazards)
     end,
     path = function(a, b, hazards, cb)
-      ns.Path.Find(a.c, point(a), point(b), live(function(points) cb(points) end), false, hazards)
+      ns.Path.Find(a.c, point(a), point(b), live(function(points, cost) cb(points, cost) end), false, hazards)
     end,
   }
 end

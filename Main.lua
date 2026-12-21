@@ -11,7 +11,9 @@ function ns.Print(msg)
   print("|cff66ccffSafePassage|r: " .. msg)
 end
 
-local DEFAULTS = { avoidHostile = true, dangerWeight = 1, mount = true, shareSchedules = true, shareTrails = true }
+local DEFAULTS = { avoidHostile = true, dangerWeight = 1, mount = true, shareSchedules = true, shareTrails = true,
+  showMinimap = true, logEcho = false }
+local log = ns.Log
 
 local function initDB()
   SafePassageDB = SafePassageDB or {}
@@ -26,23 +28,37 @@ local function initDB()
   ns.schedule = ns.Schedule.new(SafePassageDB.schedules)
   SafePassageDB.trails = SafePassageDB.trails or {}
   ns.trails = ns.Trails.new(SafePassageDB.trails)
+  local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(addonName, "Version") or "?"
+  ns.LogStart(version)
+  log("init", "saved variables loaded; dev=%s", tostring(ns.DEV))
 end
 
-local function plan()
+local function planNow()
   if not current then return end
   local ctx, err = Game.Context(current.world)
-  if not ctx then UI.ShowRoute(nil, current.name, err) return end
+  if not ctx then
+    log("plan", "no context: %s", tostring(err))
+    UI.ShowRoute(nil, current.name, err)
+    return
+  end
   local name = current.name
+  log("plan", "to %s | start c=%s (%.0f, %.0f) dest c=%s (%.0f, %.0f) | %s level %d | %d flight paths | hearth %s | engine %s",
+    name, tostring(ctx.start.c), ctx.start.x, ctx.start.y, tostring(ctx.dest.c), ctx.dest.x, ctx.dest.y,
+    ctx.faction, ctx.level, #ctx.flights, ctx.hearth and "ready" or "no",
+    tostring(ns.Walk and ns.Walk.HasData(ctx.start.c)))
   if ns.Walk and ns.Walk.HasData(ctx.start.c) then
     -- Real terrain walking (Shortest Path Forever's engine): drawn straight first, then along the paths.
     ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(route, perr)
       if current and current.name == name then UI.ShowRoute(route, name, perr) end
     end)
   else
+    local t = ns.Ms()
     local route, perr = Router.Plan(ctx)
+    log("plan", "straight-line plan in %.0f ms: %s", ns.Ms() - t, route and (#route.legs .. " legs") or tostring(perr))
     UI.ShowRoute(route, name, perr)
   end
 end
+local function plan() ns.Guard("plan", planNow) end
 ns.Plan = plan
 
 function ns.ClearRoute()
@@ -57,6 +73,7 @@ function ns.RouteToMapPoint(mapID, x, y, label, setPin)
   local name = label or (info and info.name) or "map pin"
   world.name = name
   current = { uiMapID = mapID, mx = x, my = y, name = name, world = world }
+  log("route", "destination %s (map %d, %.3f, %.3f)", name, mapID, x, y)
   if setPin and C_Map.CanSetUserWaypointOnMap(mapID) then
     C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(mapID, x, y))
   end
@@ -83,6 +100,7 @@ end
 
 local function tick()
   Game.TrackRides(function(dirKey, t, ride)
+    log("ride", "departure %s at %d, ride %ds", dirKey, t, ride)
     ns.Print(("Recorded a departure (%s, ride %s). Timetable updated."):format(dirKey, UI.fmtTime(ride)))
     Share.BroadcastObservation(dirKey, t, ride)
   end)
@@ -90,6 +108,7 @@ local function tick()
   if not current then return end
   local me = Game.PlayerWorld()
   if me and me.c == current.world.c and Router.dist(me, current.world) < ARRIVED_YARDS then
+    log("route", "arrived at %s", current.name)
     ns.Print("You have arrived at " .. current.name .. ".")
     ns.ClearRoute()
     return
@@ -107,14 +126,32 @@ end
 local f = CreateFrame("Frame")
 f:RegisterEvent("ADDON_LOADED")
 f:RegisterEvent("PLAYER_LOGIN")
-f:SetScript("OnEvent", function(_, event, ...)
+local onEvent
+f:SetScript("OnEvent", function(self, event, ...) ns.Guard("event " .. event, onEvent, self, event, ...) end)
+onEvent = function(_, event, ...)
+  if event ~= "CHAT_MSG_ADDON" and event ~= "UNIT_SPELLCAST_SUCCEEDED" and event ~= "ADDON_LOADED" then
+    log("event", "%s", event)
+  end
   if event == "ADDON_LOADED" then
     if ... == addonName then initDB() end
   elseif event == "PLAYER_LOGIN" then
     Share.Init()
     Game.ResolveStatic()
+    log("init", "resolved %d transports, %d towns; not found: %s", #Game.transports, #Game.towns,
+      #Game.unresolved > 0 and table.concat(Game.unresolved, ", ") or "none")
     Game.ScanTaxiPositions()
+    local nodes, known = 0, 0
+    for _ in pairs(SafePassageDB.taxi) do nodes = nodes + 1 end
+    for _ in pairs(SafePassageCharDB.known) do known = known + 1 end
+    log("init", "flight masters with positions: %d; known to this character: %d", nodes, known)
+    log("init", "walking engine: Path=%s HasData(0)=%s HasData(1)=%s", tostring(ns.Path ~= nil),
+      tostring(ns.Walk and ns.Walk.HasData(0)), tostring(ns.Walk and ns.Walk.HasData(1)))
+    local w, m = Game.PlayerWorld()
+    log("init", "player %s level %s on map %s at %s", tostring(UnitFactionGroup("player")), tostring(UnitLevel("player")),
+      tostring(m), w and ("c=%d (%.0f, %.0f) zone=%s"):format(w.c, w.x, w.y, tostring(Game.ZoneAt(w.c, w.x, w.y))) or "unknown")
     UI.InitMap()
+    if ns.InitOptions then ns.InitOptions() end
+    if ns.InitMinimapButton then ns.InitMinimapButton() end
     C_Timer.NewTicker(1, tick)
     for _, e in ipairs({ "USER_WAYPOINT_UPDATED", "TAXIMAP_OPENED", "HEARTHSTONE_BOUND", "UNIT_SPELLCAST_SUCCEEDED",
       "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "CHAT_MSG_ADDON" }) do
@@ -136,7 +173,7 @@ f:SetScript("OnEvent", function(_, event, ...)
   elseif event == "CHAT_MSG_ADDON" then
     Share.OnAddonMessage(...)
   end
-end)
+end
 
 ---------------------------------------------------------------------------------------------
 -- Slash commands
@@ -154,6 +191,9 @@ local HELP = {
   "/sp boats - show learned boat and zeppelin timetables",
   "/sp status - flight paths, hearthstone and data checks",
   "/sp clear - remove the route",
+  "/sp options - open the settings panel (also: left-click the minimap button)",
+  "/sp minimap - show or hide the minimap button",
+  "/sp log [n|clear|echo] - developer log (development copies only)",
 }
 
 SLASH_SAFEPASSAGE1, SLASH_SAFEPASSAGE2 = "/sp", "/safepassage"
@@ -161,6 +201,7 @@ SlashCmdList.SAFEPASSAGE = function(msg)
   local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
   cmd = cmd:lower()
   local opts = SafePassageDB.options
+  if cmd ~= "log" then log("slash", "/sp %s %s", cmd, rest) end
   if cmd == "" then
     if not routeToUserWaypoint() then
       for _, line in ipairs(HELP) do ns.Print(line) end
@@ -224,6 +265,16 @@ SlashCmdList.SAFEPASSAGE = function(msg)
     ns.Print(("%d flight paths known, %d transports and %d guarded towns resolved."):format(known, #Game.transports, #Game.towns))
     ns.Print("Hearthstone: " .. (SafePassageCharDB.hearth and SafePassageCharDB.hearth.name or "unknown (use /sp bind at your inn)"))
     if #Game.unresolved > 0 then ns.Print("Not found on this client's maps: " .. table.concat(Game.unresolved, ", ")) end
+  elseif cmd == "options" or cmd == "config" or cmd == "settings" then
+    ns.OpenOptions()
+  elseif cmd == "minimap" then
+    opts.showMinimap = not opts.showMinimap
+    ns.UpdateMinimapButton()
+    ns.Print(opts.showMinimap and "Minimap button shown." or "Minimap button hidden. /sp minimap brings it back.")
+  elseif cmd == "log" then
+    if rest == "clear" then SafePassageDB.devlog = {}; ns.Print("Log cleared.")
+    elseif rest == "echo" then opts.logEcho = not opts.logEcho; ns.Print("Log echo " .. (opts.logEcho and "on." or "off."))
+    else ns.LogPrint(tonumber(rest) or 20) end
   elseif cmd == "clear" then
     if C_Map.HasUserWaypoint() then C_Map.ClearUserWaypoint() end
     ns.ClearRoute()

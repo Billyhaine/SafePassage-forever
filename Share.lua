@@ -25,6 +25,7 @@ end
 local function send(msg, channel, target)
   if not canSend() then return false, "Sharing is disabled inside instances." end
   local result = C_ChatInfo.SendAddonMessage(PREFIX, msg, channel, target)
+  if ns.Log then ns.Log("share", "sent %s on %s: %s -> %s", msg:sub(1, 1), channel, msg:sub(1, 60), tostring(result)) end
   -- 12.x returns an Enum.SendAddonMessageResult; 0 is Success. Older clients return a boolean.
   if result == false or (type(result) == "number" and result ~= 0) then
     return false, "The message could not be sent (" .. tostring(result) .. ")."
@@ -74,6 +75,7 @@ function Share.OnAddonMessage(prefix, text, channel, sender)
   if prefix ~= PREFIX then return end
   text, sender = ns.safe(text), ns.safe(sender)
   if not text or not sender or isSelf(sender) then return end
+  if ns.Log then ns.Log("share", "received %s from %s on %s: %s", text:sub(1, 1), tostring(sender), tostring(channel), text:sub(1, 60)) end
 
   local first = text:sub(1, 2)
   if first == "W|" or first == "B|" then

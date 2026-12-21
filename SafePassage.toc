@@ -6,8 +6,13 @@
 ## SavedVariables: SafePassageDB
 ## SavedVariablesPerCharacter: SafePassageCharDB
 ## X-License: GPL-3.0-or-later
+## IconTexture: Interface\AddOns\SafePassage\media\Icon
+## AddonCompartmentFunc: SafePassage_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: SafePassage_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: SafePassage_OnAddonCompartmentLeave
 ## X-Curse-Project-ID: 1890944
 
+Log.lua
 Data.lua
 Schedule.lua
 Trails.lua
@@ -24,4 +29,6 @@ Walk.lua
 Game.lua
 Share.lua
 UI.lua
+Options.lua
+MinimapButton.lua
 Main.lua
