@@ -233,7 +233,7 @@ function Router.Plan(ctx)
 
   local teleportNodes = {}
   for _, t in ipairs(ctx.teleports or {}) do
-    local n = add({ kind = "teleport", c = t.c, x = t.x, y = t.y, name = t.name .. " landing", spell = t.name })
+    local n = add({ kind = "teleport", c = t.c, x = t.x, y = t.y, name = t.name .. " landing", spell = t.name, icon = t.icon })
     teleportNodes[#teleportNodes + 1] = { node = n, cost = t.cost }
   end
 
@@ -350,7 +350,7 @@ function Router.Plan(ctx)
       kind = e.kind, from = u, to = v,
       seconds = best[v.index] - best[u.index],
       wait = e.wait, ride = e.ride, confident = e.confident, dirKey = e.dirKey,
-      spell = v.spell,
+      spell = v.spell, icon = v.icon,
     }
     if e.kind == "walk" then
       local _, warnings = danger:Walk(u, v, exempt, true)

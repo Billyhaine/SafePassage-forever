@@ -269,7 +269,7 @@ function Walk.ClearCache() destCache = {} end
 
 local function costsFor(state, origin, reverse, hazards, run, done)
   if not Walk.HasData(origin.c) then return done(nil) end
-  local other = reverse and state.start or state.dest
+  local other = (origin == state.start) and state.dest or state.start   -- the far end of the journey
   local cands = {}
   for _, n in ipairs(state.nodes) do
     local arrival = n.kind == "hearth" or n.kind == "teleport"    -- you arrive there; you don't walk to it
@@ -290,7 +290,7 @@ local function costsFor(state, origin, reverse, hazards, run, done)
   if #targets == 0 then return done({}) end
   -- Only the destination's search is cached, and not when your own position is one of its targets.
   local cacheKey
-  if origin.kind == "dest" and targets[#targets] ~= other then
+  if origin.kind == "dest" and targets[#targets] ~= other then   -- (your position changes as you walk)
     local parts = { placeKey(origin), dangerKey(state) }
     for i, n in ipairs(targets) do parts[#parts + 1] = placeKey(n) end
     cacheKey = table.concat(parts, ";")

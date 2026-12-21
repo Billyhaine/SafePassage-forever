@@ -147,8 +147,6 @@ function Game.ScanTaxiPositions()
     if ok2 and nodes then
       for _, n in ipairs(nodes) do
         if n.position then storeNode(n.nodeID, cont.mapID, n.position, n.name, n.faction) end
-        -- isUndiscovered (11.0+) is used as a hint only when it is a real boolean.
-        if n.isUndiscovered == false then SafePassageCharDB.known[n.nodeID] = true end
       end
     end
   end
@@ -161,6 +159,7 @@ function Game.OnTaxiMapOpened()
   local nodes = C_TaxiMap.GetAllTaxiNodes(mapID)
   local unreachable = Enum.FlightPathState and Enum.FlightPathState.Unreachable or 2
   local count = 0
+  SafePassageCharDB.flightsSeen = true
   for _, n in ipairs(nodes or {}) do
     if n.state ~= unreachable then SafePassageCharDB.known[n.nodeID] = true; count = count + 1 end
     if n.position and not SafePassageDB.taxi[n.nodeID] then storeNode(n.nodeID, mapID, n.position, n.name) end
@@ -168,9 +167,12 @@ function Game.OnTaxiMapOpened()
   if ns.Log then ns.Log("taxi", "flight map %s opened: %d of %d nodes known", tostring(mapID), count, #(nodes or {})) end
 end
 
+-- Until this character has opened a flight master's map, every flight master is assumed known (the router still
+-- drops the other faction's); after that, only those the map showed as reachable.
 function Game.KnownFlights()
   local out = {}
-  for id in pairs(SafePassageCharDB.known) do
+  local source = SafePassageCharDB.flightsSeen and SafePassageCharDB.known or SafePassageDB.taxi
+  for id in pairs(source) do
     local n = SafePassageDB.taxi[id]
     if n then out[#out + 1] = { id = id, c = n.c, x = n.x, y = n.y, name = n.name .. " (flight master)", faction = n.faction } end
   end
@@ -342,6 +344,15 @@ local function spellName(id)
   return "Teleport"
 end
 
+local function iconOf(t)
+  local ok, icon
+  if t.item and C_Item and C_Item.GetItemIconByID then ok, icon = pcall(C_Item.GetItemIconByID, t.item) end
+  if not (ok and safe(icon)) and t.spell and C_Spell and C_Spell.GetSpellTexture then
+    ok, icon = pcall(C_Spell.GetSpellTexture, t.spell)
+  end
+  return ok and safe(icon) or nil
+end
+
 local function itemName(id)
   if C_Item and C_Item.GetItemNameByID then
     local ok, n = pcall(C_Item.GetItemNameByID, id)
@@ -374,7 +385,7 @@ function Game.Teleports()
       if usable and to then
         local cost = (t.cast or 0) / 1000 + LOAD_SECONDS + (t.requiresEquip and 5 or 0)
         local name = t.item and itemName(t.item) or spellName(t.spell)
-        out[#out + 1] = { name = name, c = to.map, x = to.x, y = to.y, cost = cost }
+        out[#out + 1] = { name = name, c = to.map, x = to.x, y = to.y, cost = cost, icon = iconOf(t) }
       end
     end
   end
@@ -392,7 +403,7 @@ function Game.Teleports()
         local info = zone and ns.Data.zones[zone]
         if w and info and info.city then
           out[#out + 1] = { name = itemName(LIMINAL_ITEM) .. " to " .. (safe(UnitName(unit)) or unit),
-            c = w.c, x = w.x, y = w.y, cost = 10 + LOAD_SECONDS }
+            c = w.c, x = w.x, y = w.y, cost = 10 + LOAD_SECONDS, icon = iconOf({ item = LIMINAL_ITEM }) }
         end
       end
     end

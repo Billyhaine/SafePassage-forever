@@ -26,6 +26,11 @@ local function initDB()
   end
   SafePassageCharDB = SafePassageCharDB or {}
   SafePassageCharDB.known = SafePassageCharDB.known or {}
+  -- Before 0.2.9 every flight master the client listed was counted as known (Forever reports none undiscovered).
+  -- Start again: flight paths are now learned only from a flight master's map.
+  if SafePassageCharDB.knownVersion ~= 2 then
+    SafePassageCharDB.known, SafePassageCharDB.flightsSeen, SafePassageCharDB.knownVersion = {}, nil, 2
+  end
   ns.schedule = ns.Schedule.new(SafePassageDB.schedules)
   SafePassageDB.trails = SafePassageDB.trails or {}
   ns.trails = ns.Trails.new(SafePassageDB.trails)
@@ -166,7 +171,11 @@ onEvent = function(_, event, ...)
     local nodes, known = 0, 0
     for _ in pairs(SafePassageDB.taxi) do nodes = nodes + 1 end
     for _ in pairs(SafePassageCharDB.known) do known = known + 1 end
-    log("init", "flight masters with positions: %d; known to this character: %d", nodes, known)
+    log("init", "flight masters with positions: %d; known to this character: %s", nodes,
+      SafePassageCharDB.flightsSeen and tostring(known) or "not learned yet (assuming all of your faction's)")
+    if not SafePassageCharDB.flightsSeen then
+      ns.Print("Talk to any flight master once on this character so routes only use the flight paths you know.")
+    end
     log("init", "walking engine: Path=%s HasData(0)=%s HasData(1)=%s", tostring(ns.Path ~= nil),
       tostring(ns.Walk and ns.Walk.HasData(0)), tostring(ns.Walk and ns.Walk.HasData(1)))
     local w, m = Game.PlayerWorld()
@@ -295,7 +304,9 @@ SlashCmdList.SAFEPASSAGE = function(msg)
   elseif cmd == "status" then
     local known = 0
     for _ in pairs(SafePassageCharDB.known) do known = known + 1 end
-    ns.Print(("%d flight paths known, %d transports and %d guarded towns resolved."):format(known, #Game.transports, #Game.towns))
+    local flights = SafePassageCharDB.flightsSeen and (known .. " flight paths known")
+      or "Flight paths not learned yet (talk to a flight master)"
+    ns.Print(("%s, %d transports and %d guarded towns resolved."):format(flights, #Game.transports, #Game.towns))
     ns.Print("Hearthstone: " .. (SafePassageCharDB.hearth and SafePassageCharDB.hearth.name or "unknown (use /sp bind at your inn)"))
     if #Game.unresolved > 0 then ns.Print("Not found on this client's maps: " .. table.concat(Game.unresolved, ", ")) end
   elseif cmd == "options" or cmd == "config" or cmd == "settings" then

@@ -66,9 +66,14 @@ function Share.FlushTrails()
   end
 end
 
+-- Our own messages come back to us on GUILD. Forever's sender names can differ in form from UnitName (a space or
+-- the realm in place of the hyphen), so compare letters only, with and without the realm.
+local function squash(s) return (tostring(s or ""):gsub("[%s%-']", ""):lower()) end
 local function isSelf(sender)
-  local me = UnitName("player")
-  return sender == me or Ambiguate(sender, "short") == me
+  local name, realm = ns.safe(UnitName("player")), ns.safe(GetRealmName and GetRealmName())
+  if not name then return false end
+  local who = squash(sender)
+  return who == squash(name) or (realm and who == squash(name .. realm)) or squash(Ambiguate(sender, "short")) == squash(name)
 end
 
 function Share.OnAddonMessage(prefix, text, channel, sender)

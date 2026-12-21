@@ -133,15 +133,19 @@ do
   local to = world("Westfall", 0.56, 0.48)
   local flights = {}
   for i = 1, 6 do flights[i] = { id = i, name = "FM" .. i, c = 0, x = to.x + i * 300, y = to.y + i * 200, faction = "A" } end
+  local searches = 0
+  local runner = { path = ns.Walk.syncRunner.path,
+    many = function(...) searches = searches + 1; return ns.Walk.syncRunner.many(...) end }
   local function plan(from)
     local c = ctxFor("A", 20, from, to); c.flights = flights
-    local r; ns.Walk.Plan(c, ns.Walk.syncRunner, function(x) r = x end); return r
+    local r; ns.Walk.Plan(c, runner, function(x) r = x end); return r
   end
   ns.Walk.ClearCache()
-  local t = os.clock(); plan(world("Dun Morogh", 0.47, 0.52)); local first = os.clock() - t
-  t = os.clock(); local r = plan(world("Dun Morogh", 0.48, 0.53)); local second = os.clock() - t
-  print(("     first plan %.2fs, after moving %.2fs"):format(first, second))
-  check("replan after moving reuses the destination search", second < first, second .. " vs " .. first)
+  plan(world("Dun Morogh", 0.47, 0.52))
+  check("first plan searches from both ends", searches == 2, searches)
+  searches = 0
+  local r = plan(world("Dun Morogh", 0.48, 0.53))
+  check("replan after moving searches only from you", searches == 1, searches)
   check("replan still finds a route", r ~= nil)
 end
 

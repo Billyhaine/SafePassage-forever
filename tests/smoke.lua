@@ -20,6 +20,7 @@ local function newObj()
       CreateLine = function() local l = newObj(); frames[#frames + 1] = l; return l end,
       CreateFontString = function() local fs = newObj(); fs.text = ""; return fs end,
       CreateTexture = function() return newObj() end,
+      CreateMaskTexture = function() return newObj() end,
       GetParent = function(self) return rawget(self, "parent") end,
       GetChildren = function() return end,
       SetFrameLevel = function(self, l) rawset(self, "level", l) end,
@@ -90,6 +91,7 @@ _G.hooksecurefunc = function() end
 _G.UnitLevel = function() return 20 end
 _G.UnitFactionGroup = function() return "Alliance" end
 _G.UnitName = function() return "Me" end
+_G.GetRealmName = function() return "Realm" end
 _G.UnitOnTaxi = function() return false end
 _G.geterrorhandler = function() return print end
 _G.GetServerTime = function() return 1000000 end
@@ -195,6 +197,12 @@ check("bad shared route ignored", popup == nil)
 StaticPopupDialogs.SAFEPASSAGE_SHARED_ROUTE.OnAccept(nil, { mapID = idOf["Westfall"], x = 0.5, y = 0.5, label = "Sentinel Hill" })
 check("accepting sets map pin", waypoint and waypoint.uiMapID == idOf["Westfall"])
 
+-- Our own messages coming back on GUILD are ignored, however Forever spells the sender.
+popup = nil
+fire("CHAT_MSG_ADDON", "SafePsg", "R|" .. idOf["Westfall"] .. "|0.5|0.5|Mine", "GUILD", "Me Realm")
+fire("CHAT_MSG_ADDON", "SafePsg", "R|" .. idOf["Westfall"] .. "|0.5|0.5|Mine", "GUILD", "Me-Realm")
+check("own messages ignored", popup == nil, popup and popup.b)
+
 -- Received timetable observation is stored; unknown keys are rejected.
 fire("CHAT_MSG_ADDON", "SafePsg", "S|bootybay-ratchet>b|999900|150", "GUILD", "Friend-Realm")
 fire("CHAT_MSG_ADDON", "SafePsg", "S|madeup>b|999900|150", "GUILD", "Friend-Realm")
@@ -245,7 +253,7 @@ do
   } }, "Somewhere")
   ns.UI.RedrawMap()
   local line = SafePassageDB.devlog[#SafePassageDB.devlog] or ""
-  check("teleport start marked on the map", line:find("1 dots over 1 legs", 1, true) ~= nil, line)
+  check("teleport start marked on the map", line:find("0 dots over 1 legs", 1, true) ~= nil, line)
 end
 
 -- Teleports: the mage's Teleport: Stormwind is offered (landing in Eastern Kingdoms, map 0).
