@@ -1,0 +1,233 @@
+-- SafePassage: start-up, events and slash commands.
+local addonName, ns = ...
+
+local Game, Router, UI, Share = ns.Game, ns.Router, ns.UI, ns.Share
+local current  -- { uiMapID, mx, my, name, world }
+local ticks = 0
+local REPLAN_EVERY = 15
+local ARRIVED_YARDS = 25
+
+function ns.Print(msg)
+  print("|cff66ccffSafePassage|r: " .. msg)
+end
+
+local DEFAULTS = { avoidHostile = true, dangerWeight = 1, mount = true, shareSchedules = true, shareTrails = true }
+
+local function initDB()
+  SafePassageDB = SafePassageDB or {}
+  SafePassageDB.taxi = SafePassageDB.taxi or {}
+  SafePassageDB.schedules = SafePassageDB.schedules or {}
+  SafePassageDB.options = SafePassageDB.options or {}
+  for k, v in pairs(DEFAULTS) do
+    if SafePassageDB.options[k] == nil then SafePassageDB.options[k] = v end
+  end
+  SafePassageCharDB = SafePassageCharDB or {}
+  SafePassageCharDB.known = SafePassageCharDB.known or {}
+  ns.schedule = ns.Schedule.new(SafePassageDB.schedules)
+  SafePassageDB.trails = SafePassageDB.trails or {}
+  ns.trails = ns.Trails.new(SafePassageDB.trails)
+end
+
+local function plan()
+  if not current then return end
+  local ctx, err = Game.Context(current.world)
+  if not ctx then UI.ShowRoute(nil, current.name, err) return end
+  local name = current.name
+  if ns.Walk and ns.Walk.HasData(ctx.start.c) then
+    -- Real terrain walking (Shortest Path Forever's engine): drawn straight first, then along the paths.
+    ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(route, perr)
+      if current and current.name == name then UI.ShowRoute(route, name, perr) end
+    end)
+  else
+    local route, perr = Router.Plan(ctx)
+    UI.ShowRoute(route, name, perr)
+  end
+end
+ns.Plan = plan
+
+function ns.ClearRoute()
+  current = nil
+  UI.Hide()
+end
+
+function ns.RouteToMapPoint(mapID, x, y, label, setPin)
+  local world = Game.ToWorld(mapID, x, y)
+  if not world then ns.Print("That spot can't be routed to.") return end
+  local info = C_Map.GetMapInfo(mapID)
+  local name = label or (info and info.name) or "map pin"
+  world.name = name
+  current = { uiMapID = mapID, mx = x, my = y, name = name, world = world }
+  if setPin and C_Map.CanSetUserWaypointOnMap(mapID) then
+    C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(mapID, x, y))
+  end
+  plan()
+end
+
+local function routeToUserWaypoint()
+  if not C_Map.HasUserWaypoint() then return false end
+  local p = C_Map.GetUserWaypoint()
+  if not p then return false end
+  if current and current.uiMapID == p.uiMapID and math.abs(current.mx - p.position.x) < 1e-4
+    and math.abs(current.my - p.position.y) < 1e-4 then
+    plan()
+  else
+    ns.RouteToMapPoint(p.uiMapID, p.position.x, p.position.y)
+  end
+  return true
+end
+
+function ns.ShareDestination(channel, target)
+  local ok, err = Share.SendDestination(current, channel, target)
+  ns.Print(ok and ("Destination shared with " .. (target or channel:lower()) .. ".") or err)
+end
+
+local function tick()
+  Game.TrackRides(function(dirKey, t, ride)
+    ns.Print(("Recorded a departure (%s, ride %s). Timetable updated."):format(dirKey, UI.fmtTime(ride)))
+    Share.BroadcastObservation(dirKey, t, ride)
+  end)
+  if GetServerTime() % 10 == 0 then Share.FlushTrails() end
+  if not current then return end
+  local me = Game.PlayerWorld()
+  if me and me.c == current.world.c and Router.dist(me, current.world) < ARRIVED_YARDS then
+    ns.Print("You have arrived at " .. current.name .. ".")
+    ns.ClearRoute()
+    return
+  end
+  ticks = ticks + 1
+  if ticks >= REPLAN_EVERY and not UnitOnTaxi("player") then
+    ticks = 0
+    plan()
+  end
+end
+
+---------------------------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------------------------
+local f = CreateFrame("Frame")
+f:RegisterEvent("ADDON_LOADED")
+f:RegisterEvent("PLAYER_LOGIN")
+f:SetScript("OnEvent", function(_, event, ...)
+  if event == "ADDON_LOADED" then
+    if ... == addonName then initDB() end
+  elseif event == "PLAYER_LOGIN" then
+    Share.Init()
+    Game.ResolveStatic()
+    Game.ScanTaxiPositions()
+    UI.InitMap()
+    C_Timer.NewTicker(1, tick)
+    for _, e in ipairs({ "USER_WAYPOINT_UPDATED", "TAXIMAP_OPENED", "HEARTHSTONE_BOUND", "UNIT_SPELLCAST_SUCCEEDED",
+      "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "CHAT_MSG_ADDON" }) do
+      f:RegisterEvent(e)
+    end
+  elseif event == "USER_WAYPOINT_UPDATED" then
+    if not routeToUserWaypoint() then ns.ClearRoute() end
+  elseif event == "TAXIMAP_OPENED" then
+    Game.OnTaxiMapOpened()
+  elseif event == "HEARTHSTONE_BOUND" then
+    Game.RecordBind()
+  elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+    Game.OnSpellSucceeded(...)
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    Game.OnEnteringWorld()
+    if current then C_Timer.After(3, plan) end
+  elseif event == "ZONE_CHANGED_NEW_AREA" then
+    if current then plan() end
+  elseif event == "CHAT_MSG_ADDON" then
+    Share.OnAddonMessage(...)
+  end
+end)
+
+---------------------------------------------------------------------------------------------
+-- Slash commands
+---------------------------------------------------------------------------------------------
+local HELP = {
+  "/sp - route to your map pin (Ctrl-click the world map to drop one)",
+  "/sp share party|raid|guild|whisper <name> - share your destination",
+  "/sp hostile - allow or avoid hostile towns and cities",
+  "/sp danger 0-3 - how strongly to avoid high-level and enemy zones (default 1)",
+  "/sp mount - toggle assuming a mount from level 40",
+  "/sp schedules - toggle sharing boat timetables with group and guild",
+  "/sp bind - set your hearthstone location to where you stand",
+  "/sp bad - mark the ground you stand on as bad to walk (shared with group and guild)",
+  "/sp trails - show learned trails; /sp sharetrails toggles sharing them",
+  "/sp boats - show learned boat and zeppelin timetables",
+  "/sp status - flight paths, hearthstone and data checks",
+  "/sp clear - remove the route",
+}
+
+SLASH_SAFEPASSAGE1, SLASH_SAFEPASSAGE2 = "/sp", "/safepassage"
+SlashCmdList.SAFEPASSAGE = function(msg)
+  local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+  cmd = cmd:lower()
+  local opts = SafePassageDB.options
+  if cmd == "" then
+    if not routeToUserWaypoint() then
+      for _, line in ipairs(HELP) do ns.Print(line) end
+    end
+  elseif cmd == "share" then
+    local channel, target = rest:match("^(%S+)%s*(%S*)")
+    channel = (channel or "party"):upper()
+    if channel == "WHISPER" and (not target or target == "") then ns.Print("Usage: /sp share whisper Name") return end
+    ns.ShareDestination(channel, target ~= "" and target or nil)
+  elseif cmd == "hostile" then
+    opts.avoidHostile = not opts.avoidHostile
+    ns.Print(opts.avoidHostile and "Avoiding hostile towns and cities." or "Hostile areas allowed (shown as danger).")
+    plan()
+  elseif cmd == "danger" then
+    local n = tonumber(rest)
+    if n and n >= 0 and n <= 3 then opts.dangerWeight = n; ns.Print("Danger weight set to " .. n .. "."); plan()
+    else ns.Print("Usage: /sp danger 0-3") end
+  elseif cmd == "mount" then
+    opts.mount = not opts.mount
+    ns.Print(opts.mount and "Assuming a mount from level 40." or "Assuming no mount.")
+    plan()
+  elseif cmd == "schedules" then
+    opts.shareSchedules = not opts.shareSchedules
+    ns.Print(opts.shareSchedules and "Sharing timetables with group and guild." or "Not sharing timetables.")
+  elseif cmd == "bad" then
+    local w = Game.PlayerWorld()
+    if not w then ns.Print("Your position is unavailable here.") return end
+    ns.trails:MarkBad(w.c, w.x, w.y, true)
+    ns.trailsVersion = (ns.trailsVersion or 0) + 1
+    ns.Print("Marked this spot as bad. Routes will avoid it.")
+    plan()
+  elseif cmd == "trails" then
+    local w = Game.PlayerWorld()
+    local c = w and w.c
+    if not c then ns.Print("Your position is unavailable here.") return end
+    local cells, trail = ns.trails:Count(c)
+    ns.Print(("This continent: %d walked cells, %d used often enough to count as trail."):format(cells, trail))
+  elseif cmd == "sharetrails" then
+    opts.shareTrails = not opts.shareTrails
+    ns.Print(opts.shareTrails and "Sharing trails with group and guild." or "Not sharing trails.")
+  elseif cmd == "bind" then
+    Game.RecordBind()
+    ns.Print("Hearthstone location set here.")
+  elseif cmd == "boats" then
+    local any = false
+    for _, t in ipairs(Game.transports) do
+      for _, dir in ipairs({ ">a", ">b" }) do
+        local key = t.key .. dir
+        local e = SafePassageDB.schedules[key]
+        if e and #e.departures > 0 then
+          any = true
+          ns.Print(("%s: %d departures seen, cycle %s, ride %s"):format(key, #e.departures,
+            UI.fmtTime(ns.schedule:Period(key, t.period)), UI.fmtTime(ns.schedule:Ride(key, t.ride))))
+        end
+      end
+    end
+    if not any then ns.Print("No timetables yet. Ride a boat or zeppelin, or get them from guildmates.") end
+  elseif cmd == "status" then
+    local known = 0
+    for _ in pairs(SafePassageCharDB.known) do known = known + 1 end
+    ns.Print(("%d flight paths known, %d transports and %d guarded towns resolved."):format(known, #Game.transports, #Game.towns))
+    ns.Print("Hearthstone: " .. (SafePassageCharDB.hearth and SafePassageCharDB.hearth.name or "unknown (use /sp bind at your inn)"))
+    if #Game.unresolved > 0 then ns.Print("Not found on this client's maps: " .. table.concat(Game.unresolved, ", ")) end
+  elseif cmd == "clear" then
+    if C_Map.HasUserWaypoint() then C_Map.ClearUserWaypoint() end
+    ns.ClearRoute()
+  else
+    for _, line in ipairs(HELP) do ns.Print(line) end
+  end
+end

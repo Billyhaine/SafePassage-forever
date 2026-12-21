@@ -1,0 +1,180 @@
+-- Smoke test: loads the whole addon against a mocked WoW API and exercises the main flows.
+-- Mocks are deliberately simple: each zone is a 1000x1000-yard square laid out in a row on
+-- continent 1. Run from the addon folder: lua5.1 tests/smoke.lua
+local Data = (function() local ns = {}; assert(loadfile("Data.lua"))("SafePassage", ns); return ns.Data end)()
+
+-- Zone layout ----------------------------------------------------------------------------
+local zoneList, byID = {}, {}
+for name in pairs(Data.zones) do zoneList[#zoneList + 1] = name end
+table.sort(zoneList)
+for i, name in ipairs(zoneList) do byID[100 + i] = { name = name, off = (i - 1) * 1000 } end
+local idOf = {}
+for id, z in pairs(byID) do idOf[z.name] = id end
+
+-- Generic frame mock -----------------------------------------------------------------------
+local frames = {}
+local function newObj()
+  local o = { shown = false, scripts = {} }
+  return setmetatable(o, { __index = function(t, k)
+    local special = {
+      CreateLine = function() local l = newObj(); frames[#frames + 1] = l; return l end,
+      CreateFontString = function() local fs = newObj(); fs.text = ""; return fs end,
+      SetText = function(self, s) self.text = s end,
+      GetText = function(self) return self.text end,
+      Show = function(self) self.shown = true end,
+      Hide = function(self) self.shown = false end,
+      IsShown = function(self) return self.shown end,
+      GetWidth = function() return 1000 end, GetHeight = function() return 700 end,
+      GetStringHeight = function() return 12 end, GetFrameLevel = function() return 1 end,
+      SetScript = function(self, name, fn) self.scripts[name] = fn end,
+      RegisterEvent = function() end,
+      SetStartPoint = function(self, _, _, x, y) self.start = { x, y } end,
+      SetEndPoint = function(self, _, _, x, y) self.finish = { x, y } end,
+    }
+    return special[k] or function() return nil end
+  end })
+end
+
+_G.CreateFrame = function(_, name) local o = newObj(); frames[#frames + 1] = o; if name then _G[name] = o end; return o end
+_G.UIParent = newObj()
+_G.WorldMapFrame = newObj()
+WorldMapFrame.shown = true
+local canvas = newObj()
+WorldMapFrame.GetCanvas = function() return canvas end
+WorldMapFrame.GetMapID = function() return idOf["Duskwood"] end
+WorldMapFrame.GetCanvasScale = function() return 1 end
+WorldMapFrame.ScrollContainer = newObj()
+
+-- API mocks -------------------------------------------------------------------------------
+local sent, waypoint = {}, nil
+_G.Enum = { UIMapType = { Continent = 2, Zone = 3 }, FlightPathState = { Unreachable = 2 } }
+_G.CreateVector2D = function(x, y) return { x = x, y = y } end
+_G.issecretvalue = function() return false end
+_G.C_Map = {
+  GetFallbackWorldMapID = function() return 947 end,
+  GetMapChildrenInfo = function(root, mapType)
+    if mapType ~= 3 then return {} end
+    local out = {}
+    for id, z in pairs(byID) do out[#out + 1] = { mapID = id, name = z.name, mapType = 3 } end
+    return out
+  end,
+  GetMapInfo = function(id) local z = byID[id]; return z and { mapID = id, name = z.name, mapType = 3 } end,
+  GetWorldPosFromMapPos = function(id, v) return 1, { x = byID[id].off + v.x * 1000, y = v.y * 1000 } end,
+  GetMapPosFromWorldPos = function(c, w, override)
+    local id = override or (100 + math.floor(w.x / 1000) + 1)
+    if not byID[id] then return nil end
+    return id, { x = (w.x - byID[id].off) / 1000, y = w.y / 1000 }
+  end,
+  GetMapInfoAtPosition = function() return nil end,
+  GetBestMapForUnit = function() return idOf["Elwynn Forest"] end,
+  GetPlayerMapPosition = function() return { x = 0.5, y = 0.5 } end,
+  CanSetUserWaypointOnMap = function() return true end,
+  SetUserWaypoint = function(p) waypoint = p end,
+  HasUserWaypoint = function() return waypoint ~= nil end,
+  GetUserWaypoint = function() return waypoint end,
+  ClearUserWaypoint = function() waypoint = nil end,
+}
+_G.UiMapPoint = { CreateFromCoordinates = function(id, x, y) return { uiMapID = id, position = { x = x, y = y } } end }
+_G.C_TaxiMap = { GetTaxiNodesForMap = function() return {} end, GetAllTaxiNodes = function() return {} end }
+_G.GetTaxiMapID = function() return nil end
+_G.C_Timer = { NewTicker = function(_, fn) _G.__tick = fn end, After = function(_, fn) fn() end }
+_G.C_ChatInfo = { RegisterAddonMessagePrefix = function() end,
+  SendAddonMessage = function(p, m, c, t) sent[#sent + 1] = { p, m, c, t }; return 0 end }
+_G.C_Container = { GetItemCooldown = function() return 0, 0, 1 end }
+_G.C_Item = { GetItemCount = function() return 1 end }
+_G.hooksecurefunc = function() end
+_G.UnitLevel = function() return 20 end
+_G.UnitFactionGroup = function() return "Alliance" end
+_G.UnitName = function() return "Me" end
+_G.UnitOnTaxi = function() return false end
+_G.geterrorhandler = function() return print end
+_G.GetServerTime = function() return 1000000 end
+_G.GetTime = function() return 500 end
+_G.GetBindLocation = function() return "Goldshire" end
+_G.IsInInstance = function() return false end
+_G.IsInGroup = function() return true end
+_G.IsInRaid = function() return false end
+_G.IsInGuild = function() return true end
+_G.InCombatLockdown = function() return false end
+_G.Ambiguate = function(n) return (n:gsub("%-.*", "")) end
+_G.strsplit = function(sep, s)
+  local out = {}
+  for piece in (s .. sep):gmatch("(.-)%" .. sep) do out[#out + 1] = piece end
+  return unpack(out)
+end
+_G.wipe = function(t) for k in pairs(t) do t[k] = nil end return t end
+_G.StaticPopupDialogs = {}
+local popup
+_G.StaticPopup_Show = function(name, a, b) popup = { name = name, a = a, b = b }; return popup end
+_G.YES, _G.NO = "Yes", "No"
+_G.SlashCmdList = {}
+local printed = {}
+_G.print = function(s) printed[#printed + 1] = s end
+
+-- Load the addon in TOC order -------------------------------------------------------------
+local ns = {}
+for _, file in ipairs({ "Data.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Main.lua" }) do
+  assert(loadfile(file))("SafePassage", ns)
+end
+local eventFrame = frames[1]
+local fire = function(e, ...) eventFrame.scripts.OnEvent(eventFrame, e, ...) end
+
+local failures = 0
+local function check(name, cond, detail)
+  io.write((cond and "ok   " or "FAIL ") .. name .. (cond and "" or (" -- " .. tostring(detail))) .. "\n")
+  if not cond then failures = failures + 1 end
+end
+
+fire("ADDON_LOADED", "SafePassage")
+fire("PLAYER_LOGIN")
+check("all towns resolved", #ns.Game.towns == #Data.towns, #ns.Game.towns)
+check("all transports resolved", #ns.Game.transports == #Data.transports, #ns.Game.transports)
+
+-- Drop a pin in Duskwood (contested, level 18-30) and plan.
+waypoint = UiMapPoint.CreateFromCoordinates(idOf["Duskwood"], 0.2, 0.5)
+fire("USER_WAYPOINT_UPDATED")
+local panel = _G.SafePassagePanel
+check("route panel shown", panel and panel.shown, panel)
+check("panel title names Duskwood", panel and panel.title.text:find("Duskwood") ~= nil, panel and panel.title.text)
+for _, fs in ipairs(panel.rows) do if fs.shown then io.write("  panel: " .. fs.text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "\n") end end
+local drawn = 0
+for _, f in ipairs(frames) do if rawget(f, "start") and f.shown then drawn = drawn + 1 end end
+
+-- Sharing a destination sends a well-formed addon message.
+SlashCmdList.SAFEPASSAGE("share party")
+local last = sent[#sent]
+check("share sends R message to PARTY", last and last[2]:match("^R|%d+|0%.2000|0%.5000|Duskwood$") and last[3] == "PARTY", last and last[2])
+
+-- Receiving a shared destination prompts the player; malformed input is ignored.
+fire("CHAT_MSG_ADDON", "SafePsg", "R|" .. idOf["Westfall"] .. "|0.5|0.5|Sentinel Hill", "PARTY", "Friend-Realm")
+check("shared route prompt", popup and popup.a == "Friend" and popup.b == "Sentinel Hill", popup and popup.b)
+popup = nil
+fire("CHAT_MSG_ADDON", "SafePsg", "R|99999|5|5|bad", "PARTY", "Friend-Realm")
+check("bad shared route ignored", popup == nil)
+StaticPopupDialogs.SAFEPASSAGE_SHARED_ROUTE.OnAccept(nil, { mapID = idOf["Westfall"], x = 0.5, y = 0.5, label = "Sentinel Hill" })
+check("accepting sets map pin", waypoint and waypoint.uiMapID == idOf["Westfall"])
+
+-- Received timetable observation is stored; unknown keys are rejected.
+fire("CHAT_MSG_ADDON", "SafePsg", "S|bootybay-ratchet>b|999900|150", "GUILD", "Friend-Realm")
+fire("CHAT_MSG_ADDON", "SafePsg", "S|madeup>b|999900|150", "GUILD", "Friend-Realm")
+check("shared timetable stored", SafePassageDB.schedules["bootybay-ratchet>b"] ~= nil)
+check("unknown transport rejected", SafePassageDB.schedules["madeup>b"] == nil)
+
+-- Shared trail cells are taken in; a bad spot is marked.
+fire("CHAT_MSG_ADDON", "SafePsg", "W|1|10:20,11:20,12:20", "GUILD", "Friend-Realm")
+check("shared trail cells stored", SafePassageDB.trails.cells[1] and SafePassageDB.trails.cells[1]["11:20"] == 1)
+SlashCmdList.SAFEPASSAGE("bad")
+local bc = 0
+for _ in pairs(SafePassageDB.trails.bad[1] or {}) do bc = bc + 1 end
+check("/sp bad marks a cell", bc == 1, bc)
+
+-- Ticker runs without error; slash commands run without error.
+for _ = 1, 16 do __tick() end
+for _, cmd in ipairs({ "", "hostile", "hostile", "danger 2", "mount", "boats", "status", "bind", "trails", "sharetrails", "sharetrails", "clear", "nonsense" }) do
+  local ok, err = pcall(SlashCmdList.SAFEPASSAGE, cmd)
+  check("slash /sp " .. cmd, ok, err)
+end
+print = function(...) io.write(table.concat({ ... }, " "), "\n") end
+print(("lines drawn on map: %d; chat lines printed: %d"):format(drawn, #printed))
+print(failures == 0 and "smoke test passed" or (failures .. " smoke failures"))
+os.exit(failures == 0 and 0 or 1)

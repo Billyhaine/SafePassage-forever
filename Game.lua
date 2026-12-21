@@ -1,0 +1,299 @@
+-- SafePassage: everything that talks to the WoW API for positions, flight paths, the hearthstone
+-- and transport-ride detection. Assumes the modern (Mainline 12.x) API that Forever ships.
+local _, ns = ...
+
+local Data = ns.Data
+local Game = {}
+ns.Game = Game
+
+local DOCK_RADIUS = 70          -- yards: "standing at the dock"
+local RIDE_TIMEOUT = 900        -- seconds: forget a dock visit after this
+local HEARTH_SPELL = 8690
+
+-- Midnight-era secret values: treat a secret as "unknown".
+local function safe(v)
+  if v ~= nil and issecretvalue and issecretvalue(v) then return nil end
+  return v
+end
+ns.safe = safe
+
+---------------------------------------------------------------------------------------------
+-- Coordinates
+---------------------------------------------------------------------------------------------
+function Game.ToWorld(uiMapID, x, y)
+  local ok, c, pos = pcall(C_Map.GetWorldPosFromMapPos, uiMapID, CreateVector2D(x, y))
+  if not ok or not c or not pos then return nil end
+  return { c = c, x = pos.x, y = pos.y }
+end
+
+-- World position -> normalised position on a given uiMap (nil when not on that map).
+function Game.ToMap(w, uiMapID)
+  local ok, mapID, pos = pcall(C_Map.GetMapPosFromWorldPos, w.c, CreateVector2D(w.x, w.y), uiMapID)
+  if not ok or not pos then return nil end
+  return pos.x, pos.y, mapID
+end
+
+function Game.PlayerWorld()
+  local mapID = safe(C_Map.GetBestMapForUnit("player"))
+  if not mapID then return nil end
+  local pos = safe(C_Map.GetPlayerMapPosition(mapID, "player"))
+  if not pos then return nil end  -- nil inside instances
+  local w = Game.ToWorld(mapID, pos.x, pos.y)
+  if w then w.name = "Your position" end
+  return w, mapID
+end
+
+-- Zone name index (English names), built once from the world map tree.
+local zoneIDs
+local function buildZoneIndex()
+  zoneIDs = {}
+  local roots = { C_Map.GetFallbackWorldMapID and C_Map.GetFallbackWorldMapID() or nil, 947, 946 }
+  for _, root in ipairs(roots) do
+    if root then
+      local ok, children = pcall(C_Map.GetMapChildrenInfo, root, Enum.UIMapType.Zone, true)
+      if ok and children then
+        for _, info in ipairs(children) do
+          if not zoneIDs[info.name] then zoneIDs[info.name] = info.mapID end
+        end
+      end
+    end
+    if next(zoneIDs) then break end
+  end
+end
+
+function Game.ZoneID(name)
+  if not zoneIDs then buildZoneIndex() end
+  return zoneIDs[name]
+end
+
+local function resolvePlace(p)
+  local id = Game.ZoneID(p.zone)
+  if not id then return nil end
+  local w = Game.ToWorld(id, p.x, p.y)
+  if w then w.name = p.name end
+  return w
+end
+
+-- Zone name at a world position.
+function Game.ZoneAt(c, x, y)
+  local ok, mapID, pos = pcall(C_Map.GetMapPosFromWorldPos, c, CreateVector2D(x, y))
+  if not ok or not mapID then return nil end
+  local info = C_Map.GetMapInfo(mapID)
+  if info and info.mapType == Enum.UIMapType.Continent and pos then
+    local sub = C_Map.GetMapInfoAtPosition(mapID, pos.x, pos.y)
+    if sub then info = sub end
+  end
+  local guard = 0
+  while info and info.mapType > Enum.UIMapType.Zone and info.parentMapID and guard < 6 do
+    info = C_Map.GetMapInfo(info.parentMapID)
+    guard = guard + 1
+  end
+  return info and info.mapType == Enum.UIMapType.Zone and info.name or nil
+end
+
+---------------------------------------------------------------------------------------------
+-- Static places resolved to world coordinates (after login)
+---------------------------------------------------------------------------------------------
+Game.towns, Game.transports, Game.unresolved = {}, {}, {}
+
+function Game.ResolveStatic()
+  wipe(Game.towns); wipe(Game.transports); wipe(Game.unresolved)
+  for _, t in ipairs(Data.towns) do
+    local w = resolvePlace(t)
+    if w then
+      w.r, w.faction = t.r, t.faction
+      table.insert(Game.towns, w)
+    else
+      table.insert(Game.unresolved, t.name)
+    end
+  end
+  for _, t in ipairs(Data.transports) do
+    local a, b = resolvePlace(t.a), resolvePlace(t.b)
+    if a and b then
+      table.insert(Game.transports, { key = t.key, kind = t.kind, faction = t.faction,
+        ride = t.ride, period = t.period, a = a, b = b })
+    else
+      table.insert(Game.unresolved, t.key)
+    end
+  end
+end
+
+---------------------------------------------------------------------------------------------
+-- Flight paths
+---------------------------------------------------------------------------------------------
+-- SafePassageDB.taxi[nodeID] = {c,x,y,name,faction}   (positions, account-wide)
+-- SafePassageCharDB.known[nodeID] = true               (learned per character)
+local function storeNode(nodeID, uiMapID, pos, name, faction)
+  local w = Game.ToWorld(uiMapID, pos.x, pos.y)
+  if not w then return end
+  local db = SafePassageDB.taxi
+  local old = db[nodeID]
+  db[nodeID] = { c = w.c, x = w.x, y = w.y, name = name, faction = faction or (old and old.faction) or 0 }
+end
+
+-- Positions of every flight master on the continents, without needing to visit them.
+function Game.ScanTaxiPositions()
+  if not C_TaxiMap or not C_TaxiMap.GetTaxiNodesForMap then return end
+  local world = C_Map.GetFallbackWorldMapID and C_Map.GetFallbackWorldMapID() or 947
+  local ok, continents = pcall(C_Map.GetMapChildrenInfo, world, Enum.UIMapType.Continent, true)
+  if not ok or not continents then return end
+  for _, cont in ipairs(continents) do
+    local ok2, nodes = pcall(C_TaxiMap.GetTaxiNodesForMap, cont.mapID)
+    if ok2 and nodes then
+      for _, n in ipairs(nodes) do
+        if n.position then storeNode(n.nodeID, cont.mapID, n.position, n.name, n.faction) end
+        -- isUndiscovered (11.0+) is used as a hint only when it is a real boolean.
+        if n.isUndiscovered == false then SafePassageCharDB.known[n.nodeID] = true end
+      end
+    end
+  end
+end
+
+-- At a flight master: every node that is not Unreachable is known.
+function Game.OnTaxiMapOpened()
+  local mapID = GetTaxiMapID and GetTaxiMapID()
+  if not mapID or not C_TaxiMap.GetAllTaxiNodes then return end
+  local nodes = C_TaxiMap.GetAllTaxiNodes(mapID)
+  local unreachable = Enum.FlightPathState and Enum.FlightPathState.Unreachable or 2
+  for _, n in ipairs(nodes or {}) do
+    if n.state ~= unreachable then SafePassageCharDB.known[n.nodeID] = true end
+    if n.position and not SafePassageDB.taxi[n.nodeID] then storeNode(n.nodeID, mapID, n.position, n.name) end
+  end
+end
+
+function Game.KnownFlights()
+  local out = {}
+  for id in pairs(SafePassageCharDB.known) do
+    local n = SafePassageDB.taxi[id]
+    if n then out[#out + 1] = { id = id, c = n.c, x = n.x, y = n.y, name = n.name .. " (flight master)", faction = n.faction } end
+  end
+  return out
+end
+
+---------------------------------------------------------------------------------------------
+-- Hearthstone
+---------------------------------------------------------------------------------------------
+function Game.RecordBind()
+  local w = Game.PlayerWorld()
+  if w then
+    w.name = "Hearth: " .. (GetBindLocation() or "inn")
+    SafePassageCharDB.hearth = w
+  end
+end
+
+local hearthCast
+function Game.OnSpellSucceeded(unit, _, spellID)
+  if unit == "player" and safe(spellID) == HEARTH_SPELL then hearthCast = true end
+end
+
+-- After arriving by hearthstone, the arrival point is the bind point. Self-correcting.
+function Game.OnEnteringWorld()
+  if hearthCast then
+    hearthCast = nil
+    C_Timer.After(2, Game.RecordBind)
+  end
+end
+
+function Game.Hearth()
+  local h = SafePassageCharDB.hearth
+  if not h then return nil end
+  local count = C_Item and C_Item.GetItemCount and C_Item.GetItemCount(Data.HEARTH_ITEM) or GetItemCount(Data.HEARTH_ITEM)
+  if not safe(count) or count < 1 then return nil end
+  local start, duration = C_Container.GetItemCooldown(Data.HEARTH_ITEM)
+  start, duration = safe(start), safe(duration)
+  if start == nil then return nil end
+  if start > 0 and duration > 1.5 and (start + duration - GetTime()) > 0 then return nil end
+  return h
+end
+
+---------------------------------------------------------------------------------------------
+-- Transport ride detection -> Schedule observations
+---------------------------------------------------------------------------------------------
+local lastDock  -- { name, c, x, y, leftAt }
+
+local function nearestDock(w)
+  for _, t in ipairs(Game.transports) do
+    for _, side in ipairs({ "a", "b" }) do
+      local d = t[side]
+      if d.c == w.c and ns.Router.dist(d, w) <= DOCK_RADIUS then return d end
+    end
+  end
+end
+
+-- Trails: sample the player's position while on foot.
+local FOOT_SPEED_MAX = 16        -- yd/s: faster than any mount here means a boat, zeppelin or taxi
+local STILL_END = 60             -- seconds standing still ends a track
+local lastPos, lastMove
+local function trackTrails(w, now)
+  local trails = ns.trails
+  if not trails then return end
+  if not w or UnitOnTaxi("player") or IsInInstance() then
+    trails:EndTrack(); lastPos = nil
+    return
+  end
+  if lastPos and lastPos.c == w.c then
+    local d = ns.Router.dist(lastPos, w)
+    local dt = math.max(1, now - lastPos.t)
+    if d / dt > FOOT_SPEED_MAX then
+      trails:EndTrack()
+    elseif d > 2 then
+      lastMove = now
+      trails:Sample(w.c, w.x, w.y)
+    elseif lastMove and now - lastMove > STILL_END then
+      trails:EndTrack()
+    end
+  end
+  lastPos = { c = w.c, x = w.x, y = w.y, t = now }
+end
+
+-- Called about once a second.
+function Game.TrackRides(onObservation)
+  local w = Game.PlayerWorld()
+  trackTrails(w, GetServerTime())
+  if not w then return end
+  local now = GetServerTime()
+  local dock = nearestDock(w)
+  if dock then
+    if lastDock and lastDock.name ~= dock.name and lastDock.leftAt and now - lastDock.leftAt < RIDE_TIMEOUT then
+      -- Arrived at a different dock: find the transport between the two.
+      for _, t in ipairs(Game.transports) do
+        local dir
+        if t.a.name == lastDock.name and t.b.name == dock.name then dir = ">b"
+        elseif t.b.name == lastDock.name and t.a.name == dock.name then dir = ">a" end
+        if dir then
+          local ride = now - lastDock.leftAt
+          if ns.schedule:AddDeparture(t.key .. dir, lastDock.leftAt, ride) and onObservation then
+            onObservation(t.key .. dir, lastDock.leftAt, ride)
+          end
+          break
+        end
+      end
+    end
+    lastDock = { name = dock.name, leftAt = nil }
+  elseif lastDock and not lastDock.leftAt then
+    lastDock.leftAt = now   -- just left the dock (the boat moved off)
+  elseif lastDock and lastDock.leftAt and now - lastDock.leftAt > RIDE_TIMEOUT then
+    lastDock = nil
+  end
+end
+
+---------------------------------------------------------------------------------------------
+-- Build a planner context for the current character
+---------------------------------------------------------------------------------------------
+function Game.Context(dest)
+  local start = Game.PlayerWorld()
+  if not start then return nil, "Your position is unavailable here (instances hide it)." end
+  local opts = SafePassageDB.options
+  local level = safe(UnitLevel("player")) or 1
+  local speed = Data.RUN_SPEED
+  if opts.mount ~= false and level >= Data.MOUNT_LEVEL then speed = speed * Data.MOUNT_MULTIPLIER end
+  local faction = (UnitFactionGroup("player") == "Horde") and "H" or "A"
+  return {
+    start = start, dest = dest, faction = faction, level = level, runSpeed = speed,
+    now = GetServerTime(), flights = Game.KnownFlights(), transports = Game.transports,
+    towns = Game.towns, hearth = Game.Hearth(), zoneAt = Game.ZoneAt, schedule = ns.schedule,
+    avoidHostile = opts.avoidHostile, dangerWeight = opts.dangerWeight,
+  }
+end
+
+return Game

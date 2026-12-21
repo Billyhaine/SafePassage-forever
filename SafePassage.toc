@@ -1,0 +1,27 @@
+## Interface: 16001
+## Title: SafePassage
+## Notes: Danger-aware route planner for WoW: Forever with shared routes and player trails. Walking by Shortest Path Forever's engine.
+## Author: (you)
+## Version: 0.2.0-prototype
+## SavedVariables: SafePassageDB
+## SavedVariablesPerCharacter: SafePassageCharDB
+## X-License: GPL-3.0-or-later
+## X-Curse-Project-ID: 0
+
+Data.lua
+Schedule.lua
+Trails.lua
+Router.lua
+Shim.lua
+Vendor\ShortestPathForever\Nav\Nav.xml
+Vendor\ShortestPathForever\Data\RoadCells.lua
+Vendor\ShortestPathForever\Data\RoadEdges.lua
+Vendor\ShortestPathForever\Routing\PathCeiling.lua
+Vendor\ShortestPathForever\Routing\PathGrid.lua
+Vendor\ShortestPathForever\Routing\Path.lua
+Vendor\ShortestPathForever\Routing\PathJobs.lua
+Walk.lua
+Game.lua
+Share.lua
+UI.lua
+Main.lua

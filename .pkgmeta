@@ -1,0 +1,6 @@
+package-as: SafePassage
+
+ignore:
+  - tests
+  - tools
+  - .pkgmeta

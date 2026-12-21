@@ -1,0 +1,122 @@
+-- Walking over real terrain with the vendored engine, plus SafePassage's hazards. Run from the addon folder:
+--   luajit tests/walk_spec.lua
+local V = "Vendor/ShortestPathForever/"
+_G.C_EncodingUtil = assert(loadfile("tests/nav_encoding.lua"))()
+_G.Enum = { CompressionMethod = { Zlib = 1 } }
+_G.C_Timer = { After = function(_, fn) fn() end }
+_G.debugprofilestop = function() return os.clock() * 1000 end
+for line in io.lines(V .. "Nav/Nav.xml") do
+  local file = line:match('file="([^"]+)"')
+  if file then assert(loadfile(V .. "Nav/" .. file))() end
+end
+local ns = {}
+for _, f in ipairs({ "Data.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua",
+  V .. "Data/RoadCells.lua", V .. "Data/RoadEdges.lua", V .. "Routing/PathCeiling.lua",
+  V .. "Routing/PathGrid.lua", V .. "Routing/Path.lua", V .. "Routing/PathJobs.lua", "Walk.lua" }) do
+  assert(loadfile(f))("SafePassage", ns)
+end
+
+local passed, failed = 0, 0
+local function check(name, cond, detail)
+  if cond then passed = passed + 1; print("ok   " .. name)
+  else failed = failed + 1; print("FAIL " .. name .. (detail and (" -- " .. tostring(detail)) or "")) end
+end
+
+-- Zone lookup from the zone rectangles (smallest rectangle wins), and map-coordinate conversion.
+local zones = dofile("tests/fixtures/zones.lua")
+local byName = {}
+for _, z in ipairs(zones) do byName[z.name] = z end
+local function zoneAt(c, x, y)
+  local best, area
+  for _, z in ipairs(zones) do
+    if z.map == c and x >= z.minX and x <= z.maxX and y >= z.minY and y <= z.maxY then
+      local a = (z.maxX - z.minX) * (z.maxY - z.minY)
+      if not area or a < area then best, area = z.name, a end
+    end
+  end
+  return best
+end
+local function world(zone, mx, my)
+  local z = assert(byName[zone], zone)
+  return { c = z.map, x = z.maxX - my * (z.maxX - z.minX), y = z.maxY - mx * (z.maxY - z.minY) }
+end
+local towns = {}
+for _, t in ipairs(ns.Data.towns) do
+  local w = world(t.zone, t.x, t.y)
+  w.r, w.faction, w.name = t.r, t.faction, t.name
+  towns[#towns + 1] = w
+end
+
+local function ctxFor(faction, level, from, to)
+  return { start = from, dest = to, faction = faction, level = level, runSpeed = 7, now = 0,
+    flights = {}, transports = {}, towns = towns, zoneAt = zoneAt, avoidHostile = true }
+end
+
+local function minDistTo(points, t)
+  local best = math.huge
+  for _, p in ipairs(points or {}) do
+    best = math.min(best, math.sqrt((p.x - t.x) ^ 2 + (p.y - t.y) ^ 2))
+  end
+  return best
+end
+
+local crossroads
+for _, t in ipairs(towns) do if t.name == "The Crossroads" then crossroads = t end end
+
+-- 1. Horde, Crossroads to Ratchet: a real walk with a path.
+do
+  local from, to = world("The Barrens", 0.515, 0.304), world("The Barrens", 0.625, 0.370)
+  local got
+  local t = os.clock()
+  ns.Walk.Plan(ctxFor("H", 20, from, to), ns.Walk.syncRunner, function(route) got = route end)
+  local leg = got and got.legs[1]
+  check(("Horde walk Crossroads to Ratchet (%.2fs)"):format(os.clock() - t), leg and leg.kind == "walk")
+  check("walk has a terrain path", leg and leg.points and #leg.points > 10, leg and leg.points and #leg.points)
+  check("walk time is plausible", got and got.total > 120 and got.total < 400, got and got.total)
+end
+
+-- 2. Alliance must not walk through the Crossroads; Horde may.
+do
+  local from, to = world("The Barrens", 0.515, 0.36), world("The Barrens", 0.515, 0.24)   -- either side of it
+  local h, a
+  ns.Walk.Plan(ctxFor("H", 30, from, to), ns.Walk.syncRunner, function(r) h = r end)
+  ns.Walk.Plan(ctxFor("A", 30, from, to), ns.Walk.syncRunner, function(r) a = r end)
+  local dh = minDistTo(h and h.legs[1].points, crossroads)
+  local da = minDistTo(a and a.legs[1].points, crossroads)
+  print(("     closest approach to the Crossroads: Horde %.0f yd, Alliance %.0f yd (radius %d)"):format(dh, da, crossroads.r))
+  check("Horde passes close to the Crossroads", dh < crossroads.r)
+  check("Alliance keeps out of the Crossroads", da > crossroads.r * 0.8, da)
+  check("Alliance route is longer", a and h and a.total > h.total, a and h and (a.total .. " vs " .. h.total))
+end
+
+-- 3. Hazard factors on SPF's scale.
+do
+  local d = ns.Router.NewDanger(ctxFor("A", 10, world("The Barrens", 0.5, 0.5), world("The Barrens", 0.5, 0.5)))
+  local hz = ns.Walk.Hazards(d, {})
+  local w = world("Silithus", 0.5, 0.5)
+  local f = hz.Point(w.c, w.x, w.y)
+  check("level 10 in Silithus is costly but capped", f > 3 and f <= 6, f)
+  local e = world("Teldrassil", 0.5, 0.5)
+  check("own starting zone costs nothing extra", hz.Point(e.c, e.x, e.y) == 1, hz.Point(e.c, e.x, e.y))
+end
+
+-- 4. A spot marked bad by players is walked around.
+do
+  local from, to = world("The Barrens", 0.515, 0.304), world("The Barrens", 0.625, 0.370)
+  local before
+  ns.Walk.Plan(ctxFor("H", 20, from, to), ns.Walk.syncRunner, function(r) before = r end)
+  local pts = before.legs[1].points
+  local mid = pts[math.floor(#pts / 2)]
+  ns.trails = ns.Trails.new({})
+  for dx = -60, 60, 40 do for dy = -60, 60, 40 do ns.trails:MarkBad(1, mid.x + dx, mid.y + dy) end end
+  ns.trailsVersion = 1
+  local after
+  ns.Walk.Plan(ctxFor("H", 20, from, to), ns.Walk.syncRunner, function(r) after = r end)
+  local d = minDistTo(after.legs[1].points, mid)
+  print(("     closest approach to the bad spot: %.0f yd"):format(d))
+  check("route avoids a spot marked bad", d > 60, d)
+  ns.trails = nil
+end
+
+print(("%d passed, %d failed"):format(passed, failed))
+os.exit(failed == 0 and 0 or 1)
