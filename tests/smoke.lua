@@ -236,6 +236,18 @@ local dotsLine = joined:match("draw: map %d+: (%d+) dots")
 check("route drawn as dots", tonumber(dotsLine or 0) > 5, dotsLine)
 check("log records option changes", joined:find("options: dangerWeight = 2.5", 1, true) ~= nil)
 
+-- A route that starts with a teleport marks the cast where you stand instead of leaving your zone's map empty.
+do
+  local here = ns.Game.ToWorld(idOf["Duskwood"], 0.5, 0.5)
+  local there = ns.Game.ToWorld(idOf["Duskwood"], 0.6, 0.5)
+  ns.UI.ShowRoute({ total = 30, legs = {
+    { kind = "teleport", spell = "Teleport: Moonglade", from = here, to = there, seconds = 20 },
+  } }, "Somewhere")
+  ns.UI.RedrawMap()
+  local line = SafePassageDB.devlog[#SafePassageDB.devlog] or ""
+  check("teleport start marked on the map", line:find("1 dots over 1 legs", 1, true) ~= nil, line)
+end
+
 -- Teleports: the mage's Teleport: Stormwind is offered (landing in Eastern Kingdoms, map 0).
 local tps = ns.Game.Teleports()
 local names = {}

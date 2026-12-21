@@ -118,9 +118,36 @@ local function legPoints(leg, mapID, w, h)
   return out
 end
 
+-- A route that starts with a teleport or the Hearthstone has nothing to walk where you stand; mark the cast there
+-- instead, so the map of your zone doesn't look empty.
+local CAST_COLOR = { 0.75, 0.45, 1.00 }
+local castLabel
+local function markCast(leg, mapID, w, h, size, n)
+  local x, y = ns.Game.ToMap(leg.from, mapID)
+  if not x then return n, false end
+  local cx, cy = x * w, y * h
+  if cx < 0 or cy < 0 or cx > w or cy > h then return n, false end
+  n = n + 1
+  local d = getDot(n)
+  d:SetSize(size * 2.6, size * 2.6)
+  d:SetVertexColor(CAST_COLOR[1], CAST_COLOR[2], CAST_COLOR[3], 0.95)
+  d:ClearAllPoints()
+  d:SetPoint("CENTER", overlay, "TOPLEFT", cx, -cy)
+  if not castLabel then
+    castLabel = overlay:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    castLabel:SetTextColor(CAST_COLOR[1], CAST_COLOR[2], CAST_COLOR[3])
+  end
+  castLabel:SetText(leg.kind == "hearth" and "Use your Hearthstone" or ("Cast " .. (leg.spell or "teleport")))
+  castLabel:ClearAllPoints()
+  castLabel:SetPoint("LEFT", d, "RIGHT", 4, 0)
+  castLabel:Show()
+  return n, true
+end
+
 local function redraw()
   if not overlay then return end
   for _, d in ipairs(dots) do d:Hide() end
+  if castLabel then castLabel:Hide() end
   if not route or not WorldMapFrame:IsShown() then return end
   raiseOverlay()
   local mapID = WorldMapFrame:GetMapID()
@@ -129,8 +156,12 @@ local function redraw()
   if scale <= 0 then scale = 1 end
   local size, gap = DOT_SIZE / scale, DOT_GAP / scale
   local n, legsDrawn = 0, 0
-  for _, leg in ipairs(route.legs) do
-    if leg.kind ~= "hearth" and leg.kind ~= "teleport" and n < MAX_DOTS then
+  for i, leg in ipairs(route.legs) do
+    if (leg.kind == "hearth" or leg.kind == "teleport") and i == 1 then
+      local drew
+      n, drew = markCast(leg, mapID, w, h, size, n)
+      if drew then legsDrawn = legsDrawn + 1 end
+    elseif leg.kind ~= "hearth" and leg.kind ~= "teleport" and n < MAX_DOTS then
       local pts = legPoints(leg, mapID, w, h)
       local fixed = COLORS[leg.kind] or COLORS.walk
       local carry, drew = gap, false

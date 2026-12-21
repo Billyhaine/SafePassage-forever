@@ -255,6 +255,18 @@ end
 Walk.NEAREST = 8
 Walk.WALK_RANGE = 3000
 
+-- Walking costs out of the destination don't change as you walk towards it, so a replan reuses them. Keyed by the
+-- destination, the nodes searched and the danger settings; kept for a few minutes (trails change slowly).
+local DEST_CACHE_SECONDS = 300
+local destCache = {}
+local function placeKey(n) return ("%d|%.0f|%.0f"):format(n.c, n.x, n.y) end
+local function dangerKey(state)
+  local d = state.danger or {}
+  return ("%s|%s|%s|%s|%d"):format(tostring(d.level), tostring(d.enemy), tostring(d.weight), tostring(d.avoidHostile),
+    ns.trailsVersion or 0)
+end
+function Walk.ClearCache() destCache = {} end
+
 local function costsFor(state, origin, reverse, hazards, run, done)
   if not Walk.HasData(origin.c) then return done(nil) end
   local other = reverse and state.start or state.dest
@@ -276,8 +288,26 @@ local function costsFor(state, origin, reverse, hazards, run, done)
     index[#targets] = other.index
   end
   if #targets == 0 then return done({}) end
+  -- Only the destination's search is cached, and not when your own position is one of its targets.
+  local cacheKey
+  if origin.kind == "dest" and targets[#targets] ~= other then
+    local parts = { placeKey(origin), dangerKey(state) }
+    for i, n in ipairs(targets) do parts[#parts + 1] = placeKey(n) end
+    cacheKey = table.concat(parts, ";")
+    local hit = destCache[cacheKey]
+    if hit and (GetTime or os.clock)() - hit.at < DEST_CACHE_SECONDS then
+      local byNode, reach = {}, 0
+      for i, nodeIndex in ipairs(index) do
+        byNode[nodeIndex] = hit.costs[i]
+        if hit.costs[i] then reach = reach + 1 end
+      end
+      log("walk", "destination costs: %d of %d targets reachable (reused)", reach, #targets)
+      return done(byNode)
+    end
+  end
   local t = ms()
   run.many(origin, targets, hazards, reverse, function(costs, reason)
+    if cacheKey and costs then destCache[cacheKey] = { at = (GetTime or os.clock)(), costs = costs } end
     local byNode, reach = {}, 0
     if costs then
       for i, nodeIndex in ipairs(index) do

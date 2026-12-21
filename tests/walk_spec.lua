@@ -128,6 +128,23 @@ do
   ns.trails = nil
 end
 
+-- 4b. Walking on towards a far destination reuses the search out of it.
+do
+  local to = world("Westfall", 0.56, 0.48)
+  local flights = {}
+  for i = 1, 6 do flights[i] = { id = i, name = "FM" .. i, c = 0, x = to.x + i * 300, y = to.y + i * 200, faction = "A" } end
+  local function plan(from)
+    local c = ctxFor("A", 20, from, to); c.flights = flights
+    local r; ns.Walk.Plan(c, ns.Walk.syncRunner, function(x) r = x end); return r
+  end
+  ns.Walk.ClearCache()
+  local t = os.clock(); plan(world("Dun Morogh", 0.47, 0.52)); local first = os.clock() - t
+  t = os.clock(); local r = plan(world("Dun Morogh", 0.48, 0.53)); local second = os.clock() - t
+  print(("     first plan %.2fs, after moving %.2fs"):format(first, second))
+  check("replan after moving reuses the destination search", second < first, second .. " vs " .. first)
+  check("replan still finds a route", r ~= nil)
+end
+
 -- 5. In-game path: frame-sliced searches through PathJobs, bounded targets, cancelling, budget restored.
 do
   local from, to = world("Elwynn Forest", 0.42, 0.66), world("Westfall", 0.56, 0.48)   -- Goldshire to Sentinel Hill
