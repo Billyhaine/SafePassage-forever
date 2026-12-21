@@ -197,6 +197,12 @@ function Router.Plan(ctx)
     end
   end
 
+  local teleportNodes = {}
+  for _, t in ipairs(ctx.teleports or {}) do
+    local n = add({ kind = "teleport", c = t.c, x = t.x, y = t.y, name = t.name .. " landing", spell = t.name })
+    teleportNodes[#teleportNodes + 1] = { node = n, cost = t.cost }
+  end
+
   local hearthNode
   if ctx.hearth then
     hearthNode = add({ kind = "hearth", c = ctx.hearth.c, x = ctx.hearth.x, y = ctx.hearth.y, name = ctx.hearth.name or "Hearthstone location" })
@@ -283,6 +289,11 @@ function Router.Plan(ctx)
     if u == start and hearthNode then
       relax(u, hearthNode, Data.HEARTH_COST, { kind = "hearth" })
     end
+    if u == start then
+      for _, t in ipairs(teleportNodes) do
+        if not done[t.node.index] then relax(u, t.node, t.cost, { kind = "teleport" }) end
+      end
+    end
   end
 
   if best[dest.index] == math.huge then
@@ -299,6 +310,7 @@ function Router.Plan(ctx)
       kind = e.kind, from = u, to = v,
       seconds = best[v.index] - best[u.index],
       wait = e.wait, ride = e.ride, confident = e.confident, dirKey = e.dirKey,
+      spell = v.spell,
     }
     if e.kind == "walk" then
       local _, warnings = danger:Walk(u, v, exempt, true)

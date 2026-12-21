@@ -134,8 +134,11 @@ local function point(p) return { map = p.c, x = p.x, y = p.y } end
 Walk.ROAD_SNAP = 350      -- yards: how far to look for a road from either end of a walk
 Walk.ROAD_MIN = 0.5       -- coverage (0-1) a cell needs to count as road
 Walk.ROAD_LEG_MIN = 400   -- yards: shorter walks are searched in one go
+Walk.ROAD_MAX_EXTRA = 1.3 -- the road route is used when it's at most this much longer than walking direct
 
-function Walk.NearestRoad(map, x, y, maxYards)
+-- The best road cell near (x, y). Without a target: the nearest. With a target (tx, ty): the one that adds the
+-- least detour on the way there, so a walk joins the road in the direction it's going.
+function Walk.NearestRoad(map, x, y, maxYards, tx, ty)
   local Grid = ns.PathGrid
   if not (Grid and Grid.State and Grid.roads and Walk.HasData(map)) then return nil end
   local ok, st = pcall(Grid.State, map)
@@ -145,6 +148,7 @@ function Walk.NearestRoad(map, x, y, maxYards)
   local R = math.ceil((maxYards or Walk.ROAD_SNAP) / cs)
   local minCov = Walk.ROAD_MIN
   local best, bestD
+  local direct = tx and math.sqrt((tx - x) ^ 2 + (ty - y) ^ 2)
   local function test(gx, gy)
     if gx < 0 or gy < 0 or gx >= st.GX or gy >= st.GY then return end
     local k = math.floor(gx / C) * ny + math.floor(gy / C)
@@ -154,12 +158,19 @@ function Walk.NearestRoad(map, x, y, maxYards)
     local cov = set[lc]
     if cov and cov >= minCov then
       local dx, dy = gx - gx0, gy - gy0
-      local d = dx * dx + dy * dy
+      local d
+      if tx then
+        local wx, wy = st.x0 + (gx + 0.5) * cs, st.y0 + (gy + 0.5) * cs
+        local toRoad = math.sqrt(dx * dx + dy * dy) * cs
+        d = toRoad + math.sqrt((tx - wx) ^ 2 + (ty - wy) ^ 2) - direct + 0.25 * toRoad
+      else
+        d = dx * dx + dy * dy
+      end
       if not bestD or d < bestD then best, bestD = { gx, gy }, d end
     end
   end
   for r = 0, R do
-    if bestD and bestD <= r * r then break end   -- nothing in a further ring can be nearer
+    if not tx and bestD and bestD <= r * r then break end   -- nothing in a further ring can be nearer
     for i = -r, r do
       test(gx0 + i, gy0 - r); test(gx0 + i, gy0 + r)
       if i ~= -r and i ~= r then test(gx0 - r, gy0 + i); test(gx0 + r, gy0 + i) end
@@ -173,15 +184,33 @@ end
 function Walk.LegPath(run, a, b, hazards, cb)
   local ra, rb
   if ns.Router.dist(a, b) >= Walk.ROAD_LEG_MIN then
-    ra = Walk.NearestRoad(a.c, a.x, a.y)
-    rb = ra and Walk.NearestRoad(b.c, b.x, b.y)
+    ra = Walk.NearestRoad(a.c, a.x, a.y, nil, b.x, b.y)
+    rb = ra and Walk.NearestRoad(b.c, b.x, b.y, nil, a.x, a.y)
   end
   if not (ra and rb) or ns.Router.dist(ra, rb) < 150 then
     return run.path(a, b, hazards, cb)
   end
+  -- Also search the direct walk, and keep the road route only when it isn't much longer.
+  local directPts, directCost
+  local roadDone = cb
+  cb = function(roadPts, roadCost)
+    if directPts and type(directCost) == "number" and type(roadCost) == "number"
+      and roadCost > directCost * Walk.ROAD_MAX_EXTRA then
+      log("walk", "road route %.0f yd vs direct %.0f yd: walking direct", roadCost, directCost)
+      return roadDone(directPts, directCost)
+    end
+    roadDone(roadPts, roadCost)
+  end
   local parts = { { a, ra }, { ra, rb }, { rb, b } }
   local all, total, i = {}, 0, 0
-  local function nextPart()
+  local nextPart
+  local function startRoad()
+    run.path(a, b, hazards, function(points, cost)
+      directPts, directCost = points, cost
+      nextPart()
+    end)
+  end
+  function nextPart()
     i = i + 1
     local p = parts[i]
     if not p then
@@ -191,8 +220,8 @@ function Walk.LegPath(run, a, b, hazards, cb)
     if ns.Router.dist(p[1], p[2]) < 10 then return nextPart() end
     run.path(p[1], p[2], hazards, function(points, cost)
       if not points or #points < 2 then
-        log("walk", "road path part %d failed (%s); falling back to one search", i, tostring(cost))
-        return run.path(a, b, hazards, cb)
+        log("walk", "road path part %d failed (%s); walking direct", i, tostring(cost))
+        return roadDone(directPts, directCost)
       end
       for j, q in ipairs(points) do
         if j > 1 or #all == 0 then all[#all + 1] = q end
@@ -201,7 +230,7 @@ function Walk.LegPath(run, a, b, hazards, cb)
       nextPart()
     end)
   end
-  nextPart()
+  startRoad()
 end
 
 -- Synchronous version, for tests and small queries: costs from `from` to each target (yards or false).
@@ -231,7 +260,8 @@ local function costsFor(state, origin, reverse, hazards, run, done)
   local other = reverse and state.start or state.dest
   local cands = {}
   for _, n in ipairs(state.nodes) do
-    if n ~= origin and n ~= other and n.c == origin.c and n.kind ~= "hearth" then
+    local arrival = n.kind == "hearth" or n.kind == "teleport"    -- you arrive there; you don't walk to it
+    if n ~= origin and n ~= other and n.c == origin.c and not (arrival and origin.kind == "start") then
       cands[#cands + 1] = { n = n, d = ns.Router.dist(n, origin) }
     end
   end
@@ -255,7 +285,7 @@ local function costsFor(state, origin, reverse, hazards, run, done)
         if costs[i] then reach = reach + 1 end
       end
     end
-    log("walk", "%s costs: %d of %d targets reachable in %.0f ms%s", reverse and "to-destination" or "from-start",
+    log("walk", "%s costs: %d of %d targets reachable in %.0f ms%s", origin.kind == "dest" and "destination" or "start",
       reach, #targets, ms() - t, reason and (" (" .. tostring(reason) .. ")") or "")
     done(byNode)
   end)
@@ -305,7 +335,7 @@ end
 -- Runners -------------------------------------------------------------------------------------
 Walk.syncRunner = {
   many = function(origin, targets, hazards, reverse, cb) cb((Walk.CostsSync(origin, targets, hazards, reverse))) end,
-  path = function(a, b, hazards, cb) cb((Walk.PathSync(a, b, hazards))) end,
+  path = function(a, b, hazards, cb) local pts, cost = Walk.PathSync(a, b, hazards); cb(pts, cost) end,
 }
 
 -- In game: the engine's own frame-sliced jobs (PathJobs.lua). A new runner cancels the previous runner's

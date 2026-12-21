@@ -140,6 +140,13 @@ local canvasHandler
 WorldMapFrame.AddCanvasClickHandler = function(_, fn) canvasHandler = fn end
 _G.GetCursorPosition = function() return 0, 0 end
 _G.C_AddOns = { GetAddOnMetadata = function() return "0.2.0-dev" end }
+-- A mage who knows Teleport: Stormwind and carries a Rune of Teleportation.
+_G.UnitClass = function() return "Mage", "MAGE" end
+_G.IsResting = function() return false end
+_G.UnitExists = function() return false end
+_G.C_SpellBook = { IsSpellKnown = function(id) return id == 3561 end }
+_G.C_Spell = { GetSpellCooldown = function() return { startTime = 0, duration = 0 } end, GetSpellName = function(id) return "Teleport: Stormwind" end }
+C_Item.GetItemCount = function(id) if id == 17031 then return 3 end if id == 6948 then return 1 end return 0 end
 _G.date = os.date
 _G.debugstack = function() return "stack" end
 local printed = {}
@@ -147,7 +154,7 @@ _G.print = function(s) printed[#printed + 1] = s end
 
 -- Load the addon in TOC order -------------------------------------------------------------
 local ns = {}
-for _, file in ipairs({ "Log.lua", "Data.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Options.lua", "MinimapButton.lua", "Main.lua" }) do
+for _, file in ipairs({ "Log.lua", "Data.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Vendor/ShortestPathForever/Data/Teleports.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Options.lua", "MinimapButton.lua", "Main.lua" }) do
   assert(loadfile(file))("SafePassage", ns)
 end
 local eventFrame = frames[1]
@@ -209,7 +216,7 @@ for _, r in ipairs(registered) do
   if r.var then nset = nset + 1; if r.key == "dangerWeight" then danger = r end end
   if r.label then nbtn = nbtn + 1 end
 end
-check("settings: 8 options incl. Hearthstone and developer echo", nset == 8, nset)
+check("settings: 9 options incl. Hearthstone, teleports and developer echo", nset == 9, nset)
 check("Hearthstone is off by default", SafePassageDB.options.useHearth == false)
 check("settings: 5 action buttons", nbtn == 5, nbtn)
 danger:SetValue(2.5)
@@ -228,6 +235,17 @@ check("log records plans", joined:find("plan: to", 1, true) ~= nil)
 local dotsLine = joined:match("draw: map %d+: (%d+) dots")
 check("route drawn as dots", tonumber(dotsLine or 0) > 5, dotsLine)
 check("log records option changes", joined:find("options: dangerWeight = 2.5", 1, true) ~= nil)
+
+-- Teleports: the mage's Teleport: Stormwind is offered (landing in Eastern Kingdoms, map 0).
+local tps = ns.Game.Teleports()
+local names = {}
+for _, t in ipairs(tps) do names[#names + 1] = t.name end
+check("known, reagent-ready teleport offered", #tps == 1 and tps[1].name == "Teleport: Stormwind", table.concat(names, ", "))
+C_Item.GetItemCount = function(id) if id == 6948 then return 1 end return 0 end
+check("no rune, no teleport", #ns.Game.Teleports() == 0)
+SafePassageDB.options.useTeleports = false
+SlashCmdList.SAFEPASSAGE("teleports")
+check("/sp teleports toggles", SafePassageDB.options.useTeleports == true)
 
 -- Alt-click on the world map routes there and sets the pin.
 check("map click handler registered", canvasHandler ~= nil)

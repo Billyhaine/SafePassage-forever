@@ -286,6 +286,116 @@ function Game.TrackRides(onObservation)
 end
 
 ---------------------------------------------------------------------------------------------
+-- Class and item teleports (Vendor/ShortestPathForever/Data/Teleports.lua), plus the Scroll of Liminal Passage
+---------------------------------------------------------------------------------------------
+local HEARTH_SPELL_ID, HEARTH_ITEM_ID = 8690, 6948
+local LIMINAL_ITEM = 213548
+local LOAD_SECONDS = 10
+
+local function spellKnown(id)
+  if C_SpellBook and C_SpellBook.IsSpellKnown then
+    local ok, v = pcall(C_SpellBook.IsSpellKnown, id)
+    if ok and safe(v) then return true end
+  end
+  if IsPlayerSpell then
+    local ok, v = pcall(IsPlayerSpell, id)
+    if ok and safe(v) then return true end
+  end
+  return false
+end
+
+local function spellReady(id)
+  if C_Spell and C_Spell.GetSpellCooldown then
+    local ok, cd = pcall(C_Spell.GetSpellCooldown, id)
+    if ok and type(cd) == "table" then
+      local start, duration = safe(cd.startTime), safe(cd.duration)
+      if start == nil or duration == nil then return false end
+      return start == 0 or duration <= 1.5 or start + duration - GetTime() <= 0
+    end
+  end
+  return true
+end
+
+local function itemCount(id)
+  local fn = (C_Item and C_Item.GetItemCount) or GetItemCount
+  local ok, n = pcall(fn, id)
+  return ok and safe(n) or 0
+end
+
+local function itemReady(id)
+  local ok, start, duration = pcall(C_Container.GetItemCooldown, id)
+  start, duration = ok and safe(start), ok and safe(duration)
+  if start == nil then return false end
+  return start == 0 or duration <= 1.5 or start + duration - GetTime() <= 0
+end
+
+local function spellName(id)
+  if C_Spell and C_Spell.GetSpellName then
+    local ok, n = pcall(C_Spell.GetSpellName, id)
+    if ok and safe(n) then return n end
+  end
+  return "Teleport"
+end
+
+local function itemName(id)
+  if C_Item and C_Item.GetItemNameByID then
+    local ok, n = pcall(C_Item.GetItemNameByID, id)
+    if ok and safe(n) then return n end
+  end
+  return "Teleport item"
+end
+
+-- Teleports usable right now: { {name, c, x, y, cost}, ... }.
+function Game.Teleports()
+  local out = {}
+  for _, t in ipairs(ns.Teleports or {}) do
+    if t.spell ~= HEARTH_SPELL_ID and t.item ~= HEARTH_ITEM_ID then     -- the Hearthstone has its own setting
+      local usable
+      if t.item then
+        usable = itemCount(t.item) > 0 and itemReady(t.item)
+      else
+        usable = spellKnown(t.spell) and spellReady(t.spell)
+      end
+      if usable and t.reagents then
+        for item, n in pairs(t.reagents) do
+          if itemCount(item) < n then usable = false end
+        end
+      end
+      local to = t.to
+      if usable and t.bind then
+        local h = SafePassageCharDB.hearth
+        to = h and { map = h.c, x = h.x, y = h.y } or nil
+      end
+      if usable and to then
+        local cost = (t.cast or 0) / 1000 + LOAD_SECONDS + (t.requiresEquip and 5 or 0)
+        local name = t.item and itemName(t.item) or spellName(t.spell)
+        out[#out + 1] = { name = name, c = to.map, x = to.x, y = to.y, cost = cost }
+      end
+    end
+  end
+  -- Scroll of Liminal Passage (Forever, mage only): teleport to a party member; you and they must be resting.
+  -- We can see your resting state but not theirs, so a member counts when standing in a capital.
+  local _, class = UnitClass("player")
+  if class == "MAGE" and IsInGroup() and IsResting() and itemCount(LIMINAL_ITEM) > 0 and itemReady(LIMINAL_ITEM) then
+    for i = 1, 4 do
+      local unit = "party" .. i
+      if UnitExists(unit) then
+        local map = safe(C_Map.GetBestMapForUnit(unit))
+        local pos = map and safe(C_Map.GetPlayerMapPosition(map, unit))
+        local w = pos and Game.ToWorld(map, pos.x, pos.y)
+        local zone = w and Game.ZoneAt(w.c, w.x, w.y)
+        local info = zone and ns.Data.zones[zone]
+        if w and info and info.city then
+          out[#out + 1] = { name = itemName(LIMINAL_ITEM) .. " to " .. (safe(UnitName(unit)) or unit),
+            c = w.c, x = w.x, y = w.y, cost = 10 + LOAD_SECONDS }
+        end
+      end
+    end
+  end
+  return out
+end
+
+---------------------------------------------------------------------------------------------
 -- Build a planner context for the current character
 ---------------------------------------------------------------------------------------------
 function Game.Context(dest)
@@ -299,7 +409,8 @@ function Game.Context(dest)
   return {
     start = start, dest = dest, faction = faction, level = level, runSpeed = speed,
     now = GetServerTime(), flights = Game.KnownFlights(), transports = Game.transports,
-    towns = Game.towns, hearth = opts.useHearth and Game.Hearth() or nil, zoneAt = Game.ZoneAt, schedule = ns.schedule,
+    towns = Game.towns, hearth = opts.useHearth and Game.Hearth() or nil,
+    teleports = opts.useTeleports ~= false and Game.Teleports() or nil, zoneAt = Game.ZoneAt, schedule = ns.schedule,
     avoidHostile = opts.avoidHostile, dangerWeight = opts.dangerWeight,
   }
 end

@@ -8,8 +8,8 @@ local COLORS = {
   walk     = { 1.00, 0.82, 0.00 },
   danger   = { 1.00, 0.30, 0.20 },
   flight   = { 0.35, 0.65, 1.00 },
-  boat     = { 0.90, 0.95, 1.00 },
-  zeppelin = { 0.90, 0.95, 1.00 },
+  boat     = { 0.95, 0.97, 1.00 },
+  zeppelin = { 0.95, 0.97, 1.00 },
   tram     = { 0.70, 0.70, 0.70 },
 }
 local VERB = { walk = "Walk", flight = "Fly", boat = "Take the boat", zeppelin = "Take the zeppelin", tram = "Ride the tram", hearth = "Use your Hearthstone" }
@@ -54,7 +54,71 @@ local function raiseOverlay()
   if overlay:GetFrameLevel() <= top then overlay:SetFrameLevel(math.min(top + 5, 9000)) end
 end
 
-function UI.RedrawMap()
+-- Territory colours for walking dots: your faction's or neutral ground, contested, or enemy.
+local TERRITORY = {
+  friendly  = { 0.30, 0.90, 0.35 },
+  contested = { 1.00, 0.82, 0.00 },
+  hostile   = { 1.00, 0.25, 0.20 },
+}
+local TRANSPORT = { boat = true, zeppelin = true, tram = true }
+local zoneCache = {}
+
+local function territory(c, x, y)
+  local key = c .. ":" .. math.floor(x / 64) .. ":" .. math.floor(y / 64)
+  local t = zoneCache[key]
+  if t then return t end
+  local mine = UnitFactionGroup("player") == "Horde" and "H" or "A"
+  t = "contested"
+  for _, town in ipairs(ns.Game.towns) do
+    if town.c == c and town.faction ~= mine and ns.Router.dist(town, { x = x, y = y }) <= town.r then
+      t = "hostile"
+      break
+    end
+  end
+  if t ~= "hostile" then
+    local zone = ns.Game.ZoneAt(c, x, y)
+    local info = zone and ns.Data.zones[zone]
+    if info then
+      if info.faction == mine or info.faction == "N" then t = "friendly"
+      elseif info.faction == "C" then t = "contested"
+      else t = "hostile" end
+    end
+  end
+  zoneCache[key] = t
+  return t
+end
+
+-- Map-space points for a leg on the map being shown, each with its world point (for colouring) where known.
+local function legPoints(leg, mapID, w, h)
+  local out = {}
+  if TRANSPORT[leg.kind] then
+    -- A sea or air crossing: a gentle arc between the docks, drawn whenever both ends are on this map
+    -- (both continents on the world map), like the loading screens.
+    local x1, y1 = ns.Game.ToMap(leg.from, mapID)
+    local x2, y2 = ns.Game.ToMap(leg.to, mapID)
+    if not (x1 and x2) then return out end
+    x1, y1, x2, y2 = x1 * w, y1 * h, x2 * w, y2 * h
+    local mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+    local dx, dy = x2 - x1, y2 - y1
+    local bend = 0.18
+    local cx, cy = mx - dy * bend, my + dx * bend
+    for i = 0, 24 do
+      local t = i / 24
+      local a, b, c = (1 - t) ^ 2, 2 * (1 - t) * t, t * t
+      out[#out + 1] = { a * x1 + b * cx + c * x2, a * y1 + b * cy + c * y2 }
+    end
+    return out
+  end
+  if leg.from.c ~= leg.to.c then return out end
+  local pts = leg.points or { leg.from, leg.to }
+  for i, p in ipairs(pts) do
+    local x, y = ns.Game.ToMap(p, mapID)
+    if x then out[#out + 1] = { x * w, y * h, p } end
+  end
+  return out
+end
+
+local function redraw()
   if not overlay then return end
   for _, d in ipairs(dots) do d:Hide() end
   if not route or not WorldMapFrame:IsShown() then return end
@@ -66,37 +130,37 @@ function UI.RedrawMap()
   local size, gap = DOT_SIZE / scale, DOT_GAP / scale
   local n, legsDrawn = 0, 0
   for _, leg in ipairs(route.legs) do
-    if leg.kind ~= "hearth" and leg.from.c == leg.to.c and n < MAX_DOTS then
-      local color = COLORS[leg.kind] or COLORS.walk
-      if leg.kind == "walk" and leg.warnings and #leg.warnings > 0 then color = COLORS.danger end
-      -- A walk with a terrain path is dotted along it; anything else along a straight line.
-      local pts = leg.points or { leg.from, leg.to }
-      local px, py, carry = nil, nil, gap
-      local drew = false
-      for i = 1, #pts do
-        local mx, my = ns.Game.ToMap(pts[i], mapID)
-        local x, y = mx and mx * w, my and my * h
-        if x and px then
-          local dx, dy = x - px, y - py
-          local len = math.sqrt(dx * dx + dy * dy)
-          local t = gap - carry
-          while t <= len and n < MAX_DOTS do
-            local f = len > 0 and t / len or 0
-            local cx, cy = px + dx * f, py + dy * f
-            if cx >= -size and cy >= -size and cx <= w + size and cy <= h + size then
-              n = n + 1
-              local d = getDot(n)
-              d:SetSize(size, size)
-              d:SetVertexColor(color[1], color[2], color[3], 0.95)
-              d:ClearAllPoints()
-              d:SetPoint("CENTER", overlay, "TOPLEFT", cx, -cy)
-              drew = true
+    if leg.kind ~= "hearth" and leg.kind ~= "teleport" and n < MAX_DOTS then
+      local pts = legPoints(leg, mapID, w, h)
+      local fixed = COLORS[leg.kind] or COLORS.walk
+      local carry, drew = gap, false
+      for i = 2, #pts do
+        local a, b = pts[i - 1], pts[i]
+        local dx, dy = b[1] - a[1], b[2] - a[2]
+        local len = math.sqrt(dx * dx + dy * dy)
+        local t = gap - carry
+        while t <= len and n < MAX_DOTS do
+          local f = len > 0 and t / len or 0
+          local cx, cy = a[1] + dx * f, a[2] + dy * f
+          if cx >= -size and cy >= -size and cx <= w + size and cy <= h + size then
+            local color = fixed
+            if leg.kind == "walk" and a[3] and b[3] then
+              local wx = a[3].x + (b[3].x - a[3].x) * f
+              local wy = a[3].y + (b[3].y - a[3].y) * f
+              color = TERRITORY[territory(a[3].c or leg.from.c, wx, wy)]
             end
-            t = t + gap
+            n = n + 1
+            local d = getDot(n)
+            local s = TRANSPORT[leg.kind] and size * 0.8 or size
+            d:SetSize(s, s)
+            d:SetVertexColor(color[1], color[2], color[3], 0.95)
+            d:ClearAllPoints()
+            d:SetPoint("CENTER", overlay, "TOPLEFT", cx, -cy)
+            drew = true
           end
-          carry = len - (t - gap)
+          t = t + gap
         end
-        if x then px, py = x, y end
+        carry = len - (t - gap)
       end
       if drew then legsDrawn = legsDrawn + 1 end
     end
@@ -105,6 +169,17 @@ function UI.RedrawMap()
     ns.Log("draw", "map %s: %d dots over %d legs (overlay %.0fx%.0f, scale %.2f, level %d)",
       tostring(mapID), n, legsDrawn, w, h, scale, overlay:GetFrameLevel())
   end
+end
+
+-- Several hooks fire for one map change; draw once per frame.
+local redrawQueued = false
+function UI.RedrawMap()
+  if redrawQueued then return end
+  redrawQueued = true
+  C_Timer.After(0, function()
+    redrawQueued = false
+    redraw()
+  end)
 end
 
 -- Routing from the map: Alt-click anywhere routes there; the SafePassage button on the map routes to
@@ -254,6 +329,8 @@ function UI.ShowRoute(r, destName, err)
       text = ("%d. Fly to %s (%s)"):format(idx, leg.to.name, fmtTime(leg.seconds))
     elseif leg.kind == "hearth" then
       text = ("%d. Use your Hearthstone (%s)"):format(idx, leg.to.name)
+    elseif leg.kind == "teleport" then
+      text = ("%d. Cast %s (%s)"):format(idx, leg.spell or "teleport", fmtTime(leg.seconds))
     else
       local waitText = leg.confident and ("next departure in %s"):format(fmtTime(leg.wait))
         or ("wait about %s (no timetable yet)"):format(fmtTime(leg.wait))

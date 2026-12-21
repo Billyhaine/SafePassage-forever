@@ -17,6 +17,8 @@ Map images extracted while building the data are working material and are not di
   by Fitz for Polestar (https://github.com/fitzforge/polestar, GPL-3.0-or-later), used by Shortest Path Forever with
   permission.
 - `Routing/PathCeiling.lua`, `PathGrid.lua`, `Path.lua`, `PathJobs.lua`: its walking search.
+- `Data/Teleports.lua`: class and item teleports with their landing points, from the client's tables (wago.tools) and
+  CMaNGOS classic-db (GPL-3.0).
 `tests/nav_encoding.lua` is also copied from it (test only). Data derived from the game client remains Blizzard's.
 
 ## Tools and references

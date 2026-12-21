@@ -21,6 +21,7 @@ Shim.lua
 Vendor\ShortestPathForever\Nav\Nav.xml
 Vendor\ShortestPathForever\Data\RoadCells.lua
 Vendor\ShortestPathForever\Data\RoadEdges.lua
+Vendor\ShortestPathForever\Data\Teleports.lua
 Vendor\ShortestPathForever\Routing\PathCeiling.lua
 Vendor\ShortestPathForever\Routing\PathGrid.lua
 Vendor\ShortestPathForever\Routing\Path.lua

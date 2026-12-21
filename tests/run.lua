@@ -120,6 +120,20 @@ do
   check("hearth used", r and kinds(r) == "hearth,walk", r and kinds(r))
 end
 
+-- 6b. A ready teleport is used when it beats walking, and only from the start.
+do
+  local ctx = base()
+  ctx.dest = { c = 1, x = 9500, y = 9500, name = "Far" }
+  ctx.faction = "H"
+  ctx.teleports = { { name = "Teleport: Somewhere", c = 1, x = 9400, y = 9400, cost = 20 } }
+  local r = ns.Router.Plan(ctx)
+  check("teleport used", r and kinds(r) == "teleport,walk", r and kinds(r))
+  check("teleport leg names the spell", r and r.legs[1].spell == "Teleport: Somewhere")
+  ctx.teleports = nil
+  r = ns.Router.Plan(ctx)
+  check("no teleport when none ready", r and kinds(r) == "walk", r and kinds(r))
+end
+
 -- 7. Performance: 120 flight masters + docks.
 do
   local ctx = base()
