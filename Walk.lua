@@ -321,8 +321,8 @@ local function costsFor(state, origin, reverse, hazards, run, done)
   end)
 end
 
--- onRoute(route) is called once the route is chosen (legs drawn straight), and again when the
--- real walking paths have arrived (legs carry .points).
+-- onRoute(route, err, final) is called once the route is chosen, and again with final = true when the real
+-- walking paths have arrived (legs carry .points).
 function Walk.Plan(ctx, run, onRoute)
   local state = ns.Router.Plan(setmetatable({ nodesOnly = true }, { __index = ctx }))
   local hazards = Walk.Hazards(state.danger, state.exempt)
@@ -339,24 +339,26 @@ function Walk.Plan(ctx, run, onRoute)
       else
         log("walk", "no route: %s", tostring(err))
       end
-      onRoute(route, err)
-      if not route then return end
-      local pending = 0
+      if not route then return onRoute(nil, err, true) end
+      local walks = {}
       for _, leg in ipairs(route.legs) do
-        if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then
-          pending = pending + 1
-          local t = ms()
-          Walk.LegPath(run, leg.from, leg.to, hazards, function(points, cost)
-            log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
-              points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
-            if points and #points > 1 then
-              leg.points = {}
-              for i, p in ipairs(points) do leg.points[i] = { c = leg.from.c, x = p.x, y = p.y } end
-            end
-            pending = pending - 1
-            if pending == 0 then onRoute(route) end
-          end)
-        end
+        if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then walks[#walks + 1] = leg end
+      end
+      -- onRoute(route, err, final): final once every walk has its terrain path.
+      onRoute(route, nil, #walks == 0)
+      local pending = #walks
+      for _, leg in ipairs(walks) do
+        local t = ms()
+        Walk.LegPath(run, leg.from, leg.to, hazards, function(points, cost)
+          log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
+            points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
+          if points and #points > 1 then
+            leg.points = {}
+            for i, p in ipairs(points) do leg.points[i] = { c = leg.from.c, x = p.x, y = p.y } end
+          end
+          pending = pending - 1
+          if pending == 0 then onRoute(route, nil, true) end
+        end)
       end
     end)
   end)

@@ -183,6 +183,40 @@ for _, fs in ipairs(panel.rows) do if fs.shown then io.write("  panel: " .. fs.t
 local drawn = 0
 for _, f in ipairs(frames) do if rawget(f, "start") and f.shown then drawn = drawn + 1 end end
 
+-- With the terrain engine: the line waits for the finished route, stays up while a replan for the same pin
+-- runs, and goes at once when the pin moves. The finished route is kept for a reload.
+do
+  local realHas, realPlan, realRunner = ns.Walk.HasData, ns.Walk.Plan, ns.Walk.AsyncRunner
+  local callbacks = {}
+  ns.Walk.HasData = function() return true end
+  ns.Walk.AsyncRunner = function() return {} end
+  ns.Walk.Plan = function(ctx, run, cb) callbacks[#callbacks + 1] = { ctx = ctx, cb = cb } end
+  waypoint = UiMapPoint.CreateFromCoordinates(idOf["Westfall"], 0.5, 0.5)
+  fire("USER_WAYPOINT_UPDATED")
+  check("new pin: no line before the route is finished", ns.UI.LineKey() == nil, ns.UI.LineKey())
+  local c = callbacks[#callbacks]
+  local r = { total = 60, legs = { { kind = "walk", from = c.ctx.start, to = c.ctx.dest, seconds = 60, yards = 400 } } }
+  c.cb(r, nil, false)
+  check("chosen but unfinished route: still no line", ns.UI.LineKey() == nil)
+  c.cb(r, nil, true)
+  local key = ns.UI.LineKey()
+  check("finished route drawn", key ~= nil)
+  check("finished route kept for a reload", SafePassageCharDB.lastLine and SafePassageCharDB.lastLine.key == key)
+  SlashCmdList.SAFEPASSAGE("")        -- replan for the same pin
+  check("replan keeps the old line", ns.UI.LineKey() == key)
+  waypoint = UiMapPoint.CreateFromCoordinates(idOf["Westfall"], 0.3, 0.3)
+  fire("USER_WAYPOINT_UPDATED")
+  check("moved pin removes the old line at once", ns.UI.LineKey() == nil)
+  callbacks[#callbacks - 1].cb(r, nil, true)   -- a late answer for the old pin is ignored
+  check("late answer for the old pin ignored", ns.UI.LineKey() == nil)
+  ns.Walk.HasData, ns.Walk.Plan, ns.Walk.AsyncRunner = realHas, realPlan, realRunner
+  waypoint = UiMapPoint.CreateFromCoordinates(idOf["Duskwood"], 0.2, 0.5)
+  fire("USER_WAYPOINT_UPDATED")
+end
+
+-- Flight paths: none until this character has opened a flight master's map.
+check("no flight paths known before a flight master", #ns.Game.KnownFlights() == 0, #ns.Game.KnownFlights())
+
 -- Sharing a destination sends a well-formed addon message.
 SlashCmdList.SAFEPASSAGE("share party")
 local last = sent[#sent]
@@ -248,10 +282,9 @@ check("log records option changes", joined:find("options: dangerWeight = 2.5", 1
 do
   local here = ns.Game.ToWorld(idOf["Duskwood"], 0.5, 0.5)
   local there = ns.Game.ToWorld(idOf["Duskwood"], 0.6, 0.5)
-  ns.UI.ShowRoute({ total = 30, legs = {
+  ns.UI.SetLine({ total = 30, legs = {
     { kind = "teleport", spell = "Teleport: Moonglade", from = here, to = there, seconds = 20 },
-  } }, "Somewhere")
-  ns.UI.RedrawMap()
+  } }, "test")
   local line = SafePassageDB.devlog[#SafePassageDB.devlog] or ""
   check("teleport start marked on the map", line:find("0 dots over 1 legs", 1, true) ~= nil, line)
 end

@@ -40,6 +40,23 @@ local function initDB()
 end
 
 local lastPlanPos
+-- The finished route is kept per character, so a reload shows it again at once for the same pin.
+local function pinKey(mapID, x, y) return ("%d:%.4f:%.4f"):format(mapID, x, y) end
+local function savePoint(p) return p and { c = p.c, x = p.x, y = p.y, name = p.name } end
+local function saveLine(route, key)
+  local legs = {}
+  for i, leg in ipairs(route.legs) do
+    local pts
+    if leg.points then
+      pts = {}
+      for j, p in ipairs(leg.points) do pts[j] = { c = p.c, x = p.x, y = p.y } end
+    end
+    legs[i] = { kind = leg.kind, from = savePoint(leg.from), to = savePoint(leg.to), points = pts,
+      spell = leg.spell, icon = leg.icon }
+  end
+  SafePassageCharDB.lastLine = { key = key, route = { total = route.total, legs = legs } }
+end
+
 local function planNow()
   if not current then return end
   local ctx, err = Game.Context(current.world)
@@ -54,23 +71,30 @@ local function planNow()
     ctx.faction, ctx.level, #ctx.flights, ctx.hearth and "ready" or "no",
     tostring(ns.Walk and ns.Walk.HasData(ctx.start.c)))
   lastPlanPos = ctx.start
+  local key = current.key
   if ns.Walk and ns.Walk.HasData(ctx.start.c) then
-    -- Show a straight-line estimate at once, then refine with real terrain walking (Shortest Path
-    -- Forever's engine): first the costs, then each walk drawn along its path.
+    -- The panel shows a straight-line estimate at once and then the terrain plan; the map line waits for the
+    -- finished route (Shortest Path Forever's engine), and until then keeps the last one drawn for this pin.
     local t = ns.Ms()
     local quick, qerr = Router.Plan(setmetatable({}, { __index = ctx }))
     log("plan", "quick plan in %.0f ms: %s", ns.Ms() - t, quick and (#quick.legs .. " legs") or tostring(qerr))
     UI.ShowRoute(quick, name, qerr)
     local t0 = ns.Ms()
-    ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(route, perr)
-      log("plan", "terrain update after %.0f ms", ns.Ms() - t0)
-      if current and current.name == name then UI.ShowRoute(route or quick, name, route and perr or qerr) end
+    ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(route, perr, final)
+      if not current or current.key ~= key then return end
+      log("plan", "terrain %s after %.0f ms", final and "route finished" or "plan", ns.Ms() - t0)
+      UI.ShowRoute(route or quick, name, route and perr or qerr)
+      if final and route then
+        UI.SetLine(route, key)
+        saveLine(route, key)
+      end
     end)
   else
     local t = ns.Ms()
     local route, perr = Router.Plan(ctx)
     log("plan", "straight-line plan in %.0f ms: %s", ns.Ms() - t, route and (#route.legs .. " legs") or tostring(perr))
     UI.ShowRoute(route, name, perr)
+    if route then UI.SetLine(route, key); saveLine(route, key) end
   end
 end
 -- Plans are batched: several requests within a moment (dragging a slider, a burst of events) make one plan.
@@ -87,6 +111,7 @@ ns.Plan = plan
 
 function ns.ClearRoute()
   current = nil
+  SafePassageCharDB.lastLine = nil
   if ns.Walk and ns.Walk.CancelAll then ns.Walk.CancelAll() end
   UI.Hide()
 end
@@ -97,7 +122,9 @@ function ns.RouteToMapPoint(mapID, x, y, label, setPin)
   local info = C_Map.GetMapInfo(mapID)
   local name = label or (info and info.name) or "map pin"
   world.name = name
-  current = { uiMapID = mapID, mx = x, my = y, name = name, world = world }
+  local key = pinKey(mapID, x, y)
+  current = { uiMapID = mapID, mx = x, my = y, name = name, world = world, key = key }
+  if UI.LineKey() ~= key then UI.ClearLine() end     -- a new pin: the old line goes at once
   log("route", "destination %s (map %d, %.3f, %.3f)", name, mapID, x, y)
   if setPin and C_Map.CanSetUserWaypointOnMap(mapID) then
     C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(mapID, x, y))
@@ -172,9 +199,9 @@ onEvent = function(_, event, ...)
     for _ in pairs(SafePassageDB.taxi) do nodes = nodes + 1 end
     for _ in pairs(SafePassageCharDB.known) do known = known + 1 end
     log("init", "flight masters with positions: %d; known to this character: %s", nodes,
-      SafePassageCharDB.flightsSeen and tostring(known) or "not learned yet (assuming all of your faction's)")
+      SafePassageCharDB.flightsSeen and tostring(known) or "none yet (no flight master opened on this character)")
     if not SafePassageCharDB.flightsSeen then
-      ns.Print("Talk to any flight master once on this character so routes only use the flight paths you know.")
+      ns.Print("Routes won't use flights until you talk to a flight master on this character.")
     end
     log("init", "walking engine: Path=%s HasData(0)=%s HasData(1)=%s", tostring(ns.Path ~= nil),
       tostring(ns.Walk and ns.Walk.HasData(0)), tostring(ns.Walk and ns.Walk.HasData(1)))
@@ -182,6 +209,16 @@ onEvent = function(_, event, ...)
     log("init", "player %s level %s on map %s at %s", tostring(UnitFactionGroup("player")), tostring(UnitLevel("player")),
       tostring(m), w and ("c=%d (%.0f, %.0f) zone=%s"):format(w.c, w.x, w.y, tostring(Game.ZoneAt(w.c, w.x, w.y))) or "unknown")
     UI.InitMap()
+    -- After a reload, show the last finished route again if the pin hasn't moved, then replan behind it.
+    local saved = SafePassageCharDB.lastLine
+    local wp = C_Map.HasUserWaypoint() and C_Map.GetUserWaypoint()
+    if saved and wp and saved.key == pinKey(wp.uiMapID, wp.position.x, wp.position.y) then
+      UI.SetLine(saved.route, saved.key)
+      log("init", "restored the last route's line (%d legs)", #saved.route.legs)
+      routeToUserWaypoint()
+    else
+      SafePassageCharDB.lastLine = nil
+    end
     if ns.InitOptions then ns.InitOptions() end
     if ns.InitMinimapButton then ns.InitMinimapButton() end
     C_Timer.NewTicker(1, tick)

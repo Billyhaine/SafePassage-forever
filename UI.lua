@@ -353,8 +353,20 @@ local function buildPanel()
   panel.share = share
 end
 
+-- The map line is set apart from the panel: the panel shows each plan as soon as it's known, the line only a
+-- finished one (every walk along the ground), and it stays up while a replan for the same pin is worked out.
+local lineKey
+function UI.SetLine(r, key)
+  route, lineKey = r, key
+  UI.RedrawMap()
+end
+function UI.ClearLine()
+  route, lineKey = nil, nil
+  UI.RedrawMap()
+end
+function UI.LineKey() return lineKey end
+
 function UI.ShowRoute(r, destName, err)
-  route = r
   if not panel then buildPanel() end
   local rows = panel.rows
   for _, fs in ipairs(rows) do fs:SetText(""); fs:Hide() end
@@ -402,7 +414,7 @@ function UI.ShowRoute(r, destName, err)
 end
 
 function UI.Hide()
-  route = nil
+  route, lineKey = nil, nil
   if panel then panel:Hide() end
   UI.RedrawMap()
 end

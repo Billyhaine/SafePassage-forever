@@ -167,12 +167,10 @@ function Game.OnTaxiMapOpened()
   if ns.Log then ns.Log("taxi", "flight map %s opened: %d of %d nodes known", tostring(mapID), count, #(nodes or {})) end
 end
 
--- Until this character has opened a flight master's map, every flight master is assumed known (the router still
--- drops the other faction's); after that, only those the map showed as reachable.
+-- Only the flight masters a flight master's map has shown as reachable; none until this character opens one.
 function Game.KnownFlights()
   local out = {}
-  local source = SafePassageCharDB.flightsSeen and SafePassageCharDB.known or SafePassageDB.taxi
-  for id in pairs(source) do
+  for id in pairs(SafePassageCharDB.known) do
     local n = SafePassageDB.taxi[id]
     if n then out[#out + 1] = { id = id, c = n.c, x = n.x, y = n.y, name = n.name .. " (flight master)", faction = n.faction } end
   end
