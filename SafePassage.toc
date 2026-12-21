@@ -6,6 +6,7 @@
 ## SavedVariables: SafePassageDB
 ## SavedVariablesPerCharacter: SafePassageCharDB
 ## X-License: GPL-3.0-or-later
+## X-Curse-Project-ID: 1890944
 
 Data.lua
 Schedule.lua
