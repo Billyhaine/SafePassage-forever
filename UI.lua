@@ -24,48 +24,86 @@ UI.fmtTime = fmtTime
 ---------------------------------------------------------------------------------------------
 -- World map overlay
 ---------------------------------------------------------------------------------------------
-local overlay, lines, route = nil, {}, nil
+local overlay, dots, route = nil, {}, nil
+local DOT = "Interface\\AddOns\\SafePassage\\media\\Dot"
+local DOT_SIZE = 7          -- on-screen pixels
+local DOT_GAP = 13          -- on-screen pixels between dot centres
+local MAX_DOTS = 800
 
-local function getLine(i)
-  local l = lines[i]
-  if not l then
-    l = overlay:CreateLine(nil, "OVERLAY")
-    lines[i] = l
+local function getDot(i)
+  local d = dots[i]
+  if not d then
+    d = overlay:CreateTexture(nil, "OVERLAY")
+    d:SetTexture(DOT)
+    dots[i] = d
   end
-  l:Show()
-  return l
+  d:Show()
+  return d
+end
+
+-- Keep the route layer above every other layer the map draws (tiles, overlays, pins).
+local function raiseOverlay()
+  local canvas = overlay:GetParent()
+  local top = canvas:GetFrameLevel()
+  for _, child in ipairs({ canvas:GetChildren() }) do
+    if child ~= overlay then
+      local lvl = child:GetFrameLevel()
+      if lvl > top then top = lvl end
+    end
+  end
+  if overlay:GetFrameLevel() <= top then overlay:SetFrameLevel(math.min(top + 5, 9000)) end
 end
 
 function UI.RedrawMap()
   if not overlay then return end
-  for _, l in ipairs(lines) do l:Hide() end
+  for _, d in ipairs(dots) do d:Hide() end
   if not route or not WorldMapFrame:IsShown() then return end
+  raiseOverlay()
   local mapID = WorldMapFrame:GetMapID()
   local w, h = overlay:GetWidth(), overlay:GetHeight()
   local scale = (WorldMapFrame.GetCanvasScale and WorldMapFrame:GetCanvasScale()) or 1
-  local n = 0
+  if scale <= 0 then scale = 1 end
+  local size, gap = DOT_SIZE / scale, DOT_GAP / scale
+  local n, legsDrawn = 0, 0
   for _, leg in ipairs(route.legs) do
-    if leg.kind ~= "hearth" and leg.from.c == leg.to.c then
+    if leg.kind ~= "hearth" and leg.from.c == leg.to.c and n < MAX_DOTS then
       local color = COLORS[leg.kind] or COLORS.walk
       if leg.kind == "walk" and leg.warnings and #leg.warnings > 0 then color = COLORS.danger end
-      -- A walk with a terrain path is drawn along it; anything else as a straight line.
+      -- A walk with a terrain path is dotted along it; anything else along a straight line.
       local pts = leg.points or { leg.from, leg.to }
-      local step = math.max(1, math.floor(#pts / 120))
-      local px, py
-      for i = 1, #pts, step do
-        local x, y = ns.Game.ToMap(pts[i], mapID)
-        if i + step > #pts and i ~= #pts then x, y = ns.Game.ToMap(pts[#pts], mapID) end
+      local px, py, carry = nil, nil, gap
+      local drew = false
+      for i = 1, #pts do
+        local mx, my = ns.Game.ToMap(pts[i], mapID)
+        local x, y = mx and mx * w, my and my * h
         if x and px then
-          n = n + 1
-          local l = getLine(n)
-          l:SetColorTexture(color[1], color[2], color[3], 0.9)
-          l:SetThickness(5 / scale)
-          l:SetStartPoint("TOPLEFT", overlay, px * w, -py * h)
-          l:SetEndPoint("TOPLEFT", overlay, x * w, -y * h)
+          local dx, dy = x - px, y - py
+          local len = math.sqrt(dx * dx + dy * dy)
+          local t = gap - carry
+          while t <= len and n < MAX_DOTS do
+            local f = len > 0 and t / len or 0
+            local cx, cy = px + dx * f, py + dy * f
+            if cx >= -size and cy >= -size and cx <= w + size and cy <= h + size then
+              n = n + 1
+              local d = getDot(n)
+              d:SetSize(size, size)
+              d:SetVertexColor(color[1], color[2], color[3], 0.95)
+              d:ClearAllPoints()
+              d:SetPoint("CENTER", overlay, "TOPLEFT", cx, -cy)
+              drew = true
+            end
+            t = t + gap
+          end
+          carry = len - (t - gap)
         end
-        px, py = x, y
+        if x then px, py = x, y end
       end
+      if drew then legsDrawn = legsDrawn + 1 end
     end
+  end
+  if ns.Log then
+    ns.Log("draw", "map %s: %d dots over %d legs (overlay %.0fx%.0f, scale %.2f, level %d)",
+      tostring(mapID), n, legsDrawn, w, h, scale, overlay:GetFrameLevel())
   end
 end
 
@@ -131,6 +169,9 @@ function UI.InitMap()
   overlay:SetAllPoints(canvas)
   overlay:SetFrameLevel(canvas:GetFrameLevel() + 50)
   hooksecurefunc(WorldMapFrame, "OnMapChanged", UI.RedrawMap)
+  if WorldMapFrame.OnCanvasScaleChanged then
+    hooksecurefunc(WorldMapFrame, "OnCanvasScaleChanged", function() C_Timer.After(0, UI.RedrawMap) end)
+  end
   WorldMapFrame:HookScript("OnShow", UI.RedrawMap)
   if WorldMapFrame.ScrollContainer then
     hooksecurefunc(WorldMapFrame.ScrollContainer, "SetZoomTarget", function() C_Timer.After(0, UI.RedrawMap) end)

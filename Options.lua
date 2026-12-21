@@ -9,6 +9,8 @@ local OPTIONS = {
     tip = "Routes never pass through the other faction's guarded towns or capitals. Off: they may, and are marked as dangerous." },
   { key = "dangerWeight", type = "number", name = "Danger avoidance", min = 0, max = 3, step = 0.5,
     tip = "How strongly walks avoid zones above your level and enemy territory. 0 ignores danger, 3 avoids it hard." },
+  { key = "useHearth", type = "bool", name = "Use Hearthstone",
+    tip = "Let routes start with your Hearthstone when it's off cooldown and saves time. Off by default." },
   { key = "mount", type = "bool", name = "Assume a mount from level 40",
     tip = "Walking times use mounted speed once you reach level 40." },
   { key = "shareSchedules", type = "bool", name = "Share boat timetables",

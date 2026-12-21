@@ -299,7 +299,7 @@ function Game.Context(dest)
   return {
     start = start, dest = dest, faction = faction, level = level, runSpeed = speed,
     now = GetServerTime(), flights = Game.KnownFlights(), transports = Game.transports,
-    towns = Game.towns, hearth = Game.Hearth(), zoneAt = Game.ZoneAt, schedule = ns.schedule,
+    towns = Game.towns, hearth = opts.useHearth and Game.Hearth() or nil, zoneAt = Game.ZoneAt, schedule = ns.schedule,
     avoidHostile = opts.avoidHostile, dangerWeight = opts.dangerWeight,
   }
 end

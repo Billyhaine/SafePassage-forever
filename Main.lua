@@ -13,7 +13,7 @@ function ns.Print(msg)
 end
 
 local DEFAULTS = { avoidHostile = true, dangerWeight = 1, mount = true, shareSchedules = true, shareTrails = true,
-  showMinimap = true, logEcho = false }
+  showMinimap = true, logEcho = false, useHearth = false }
 local log = ns.Log
 
 local function initDB()
@@ -207,6 +207,7 @@ local HELP = {
   "/sp hostile - allow or avoid hostile towns and cities",
   "/sp danger 0-3 - how strongly to avoid high-level and enemy zones (default 1)",
   "/sp mount - toggle assuming a mount from level 40",
+  "/sp hearth - toggle using your Hearthstone in routes (off by default)",
   "/sp schedules - toggle sharing boat timetables with group and guild",
   "/sp bind - set your hearthstone location to where you stand",
   "/sp bad - mark the ground you stand on as bad to walk (shared with group and guild)",
@@ -245,6 +246,10 @@ SlashCmdList.SAFEPASSAGE = function(msg)
   elseif cmd == "mount" then
     opts.mount = not opts.mount
     ns.Print(opts.mount and "Assuming a mount from level 40." or "Assuming no mount.")
+    plan()
+  elseif cmd == "hearth" then
+    opts.useHearth = not opts.useHearth
+    ns.Print(opts.useHearth and "Routes may use your Hearthstone." or "Routes won't use your Hearthstone.")
     plan()
   elseif cmd == "schedules" then
     opts.shareSchedules = not opts.shareSchedules

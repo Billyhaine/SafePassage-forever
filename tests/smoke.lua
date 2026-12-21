@@ -20,13 +20,16 @@ local function newObj()
       CreateLine = function() local l = newObj(); frames[#frames + 1] = l; return l end,
       CreateFontString = function() local fs = newObj(); fs.text = ""; return fs end,
       CreateTexture = function() return newObj() end,
+      GetParent = function(self) return rawget(self, "parent") end,
+      GetChildren = function() return end,
+      SetFrameLevel = function(self, l) rawset(self, "level", l) end,
       SetText = function(self, s) self.text = s end,
       GetText = function(self) return self.text end,
       Show = function(self) self.shown = true end,
       Hide = function(self) self.shown = false end,
       IsShown = function(self) return self.shown end,
       GetWidth = function() return 1000 end, GetHeight = function() return 700 end,
-      GetStringHeight = function() return 12 end, GetFrameLevel = function() return 1 end,
+      GetStringHeight = function() return 12 end, GetFrameLevel = function(self) return rawget(self, "level") or 1 end,
       SetScript = function(self, name, fn) self.scripts[name] = fn end,
       RegisterEvent = function() end,
       SetStartPoint = function(self, _, _, x, y) self.start = { x, y } end,
@@ -36,7 +39,7 @@ local function newObj()
   end })
 end
 
-_G.CreateFrame = function(_, name) local o = newObj(); frames[#frames + 1] = o; if name then _G[name] = o end; return o end
+_G.CreateFrame = function(_, name, parent) local o = newObj(); o.parent = parent; frames[#frames + 1] = o; if name then _G[name] = o end; return o end
 _G.UIParent = newObj()
 _G.WorldMapFrame = newObj()
 WorldMapFrame.shown = true
@@ -206,7 +209,8 @@ for _, r in ipairs(registered) do
   if r.var then nset = nset + 1; if r.key == "dangerWeight" then danger = r end end
   if r.label then nbtn = nbtn + 1 end
 end
-check("settings: 7 options incl. developer echo", nset == 7, nset)
+check("settings: 8 options incl. Hearthstone and developer echo", nset == 8, nset)
+check("Hearthstone is off by default", SafePassageDB.options.useHearth == false)
 check("settings: 5 action buttons", nbtn == 5, nbtn)
 danger:SetValue(2.5)
 check("changing a setting updates the option", SafePassageDB.options.dangerWeight == 2.5)
@@ -221,6 +225,8 @@ check("dev build logs", ns.DEV == true and #SafePassageDB.devlog > 10, #(SafePas
 local joined = table.concat(SafePassageDB.devlog, "\n")
 check("log has session start and init lines", joined:find("session start", 1, true) and joined:find("init: resolved", 1, true))
 check("log records plans", joined:find("plan: to", 1, true) ~= nil)
+local dotsLine = joined:match("draw: map %d+: (%d+) dots")
+check("route drawn as dots", tonumber(dotsLine or 0) > 5, dotsLine)
 check("log records option changes", joined:find("options: dangerWeight = 2.5", 1, true) ~= nil)
 
 -- Alt-click on the world map routes there and sets the pin.
