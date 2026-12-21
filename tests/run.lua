@@ -4,7 +4,7 @@ local function load(file)
   local chunk = assert(loadfile(file))
   chunk("SafePassage", ns)
 end
-load("Data.lua"); load("Schedule.lua"); load("Router.lua")
+load("Data.lua"); load("FlightData.lua"); load("Schedule.lua"); load("Router.lua")
 
 local passed, failed = 0, 0
 local function check(name, cond, detail)
@@ -114,6 +114,32 @@ do
   ctx.transports[1].a, ctx.transports[1].b = ctx.transports[1].b, ctx.transports[1].a
   r = ns.Router.Plan(ctx)
   check("one-way boat taken forwards", r and kinds(r) == "walk,boat,walk", r and kinds(r))
+end
+
+-- 4c. Moonglade: the Nighthaven druid flight master only flies to Rut'theran, so a druid going to Auberdine
+-- walks to the Moonglade flight master south of the lake.
+do
+  local function flight(id, x, y, name) return { id = id, c = 1, x = x, y = y, name = name, faction = 2 } end
+  local ctx = {
+    start = { c = 1, x = 7991.9, y = -2679.8, name = "Teleport: Moonglade landing" },
+    dest = { c = 1, x = 6420, y = 520, name = "Auberdine" },
+    faction = "A", level = 60, runSpeed = 14, now = 0, class = "DRUID",
+    flights = { flight(62, 7793.6, -2403.5, "Nighthaven"), flight(49, 7458.5, -2487.2, "Moonglade"),
+      flight(26, 6343.2, 561.7, "Auberdine"), flight(27, 8640.6, 841.1, "Rut'theran Village") },
+    flightEdges = ns.Data.flightEdges, flightClass = ns.Data.flightClass,
+    transports = {}, towns = {}, zoneAt = function() return nil end,
+  }
+  local r = ns.Router.Plan(ctx)
+  local firstFlight
+  for _, l in ipairs(r and r.legs or {}) do if l.kind == "flight" then firstFlight = l; break end end
+  check("druid to Auberdine flies from the Moonglade master, not Nighthaven",
+    firstFlight and firstFlight.from.name == "Moonglade", firstFlight and firstFlight.from.name)
+  ctx.class = "WARRIOR"
+  ctx.dest = { c = 1, x = 8640, y = 850, name = "Rut'theran" }
+  r = ns.Router.Plan(ctx)
+  local usedNighthaven = false
+  for _, l in ipairs(r and r.legs or {}) do if l.from.name == "Nighthaven" and l.kind == "flight" then usedNighthaven = true end end
+  check("non-druids never use the Nighthaven druid flights", not usedNighthaven)
 end
 
 -- 5. Period refinement.

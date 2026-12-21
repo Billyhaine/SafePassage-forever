@@ -154,7 +154,7 @@ _G.print = function(s) printed[#printed + 1] = s end
 
 -- Load the addon in TOC order -------------------------------------------------------------
 local ns = {}
-for _, file in ipairs({ "Log.lua", "Data.lua", "TransportData.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Vendor/ShortestPathForever/Data/Teleports.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Options.lua", "MinimapButton.lua", "Main.lua" }) do
+for _, file in ipairs({ "Log.lua", "Data.lua", "TransportData.lua", "FlightData.lua", "Schedule.lua", "Trails.lua", "Router.lua", "Shim.lua", "Vendor/ShortestPathForever/Data/Teleports.lua", "Walk.lua", "Game.lua", "Share.lua", "UI.lua", "Options.lua", "MinimapButton.lua", "Main.lua" }) do
   assert(loadfile(file))("SafePassage", ns)
 end
 local eventFrame = frames[1]

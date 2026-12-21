@@ -146,6 +146,7 @@ Router.Danger = Danger
 --   start, dest            positions ({c,x,y,name})
 --   faction ("A"/"H"), level, runSpeed (yd/s), now (server seconds)
 --   flights                 { {id, c, x, y, name, faction(0/1/2)} } known flight masters only
+--   flightEdges, flightClass, class   the flight network (FlightData.lua) and the player's class
 --   transports              { {key, kind, faction, ride, period, oneway?, a={c,x,y,name}, b={...}} }
 --   hearth                  {c,x,y,name} or nil (only pass it when the hearthstone is ready)
 --   towns                   { {c,x,y,r,faction,name} }
@@ -172,10 +173,41 @@ function Router.Plan(ctx)
     return f == "N" or f == ctx.faction or ctx.avoidHostile == false
   end
 
+  local flightClass = ctx.flightClass or {}
   for _, f in ipairs(ctx.flights or {}) do
     local fac = FLIGHT_FACTION[f.faction] or "N"
-    if factionOk(fac) then
+    local cls = flightClass[f.id]
+    if factionOk(fac) and (not cls or cls == ctx.class) then
       add({ kind = "flight", c = f.c, x = f.x, y = f.y, name = f.name, id = f.id })
+    end
+  end
+
+  -- Flight times between known flight masters over the real network (ctx.flightEdges: [from] = {{to, seconds}}),
+  -- passing only through flight masters you know, as the game does. Masters missing from the network data fall
+  -- back to an estimate from the distance.
+  local flightTime, inNetwork
+  if ctx.flightEdges then
+    flightTime, inNetwork = {}, {}
+    local byId = {}
+    for _, n in ipairs(nodes) do if n.kind == "flight" and n.id then byId[n.id] = n end end
+    for from, list in pairs(ctx.flightEdges) do
+      inNetwork[from] = true
+      for _, e in ipairs(list) do inNetwork[e[1]] = true end
+    end
+    for id in pairs(byId) do
+      local best, done = { [id] = 0 }, {}
+      while true do
+        local u, bu
+        for k, v in pairs(best) do if not done[k] and (not bu or v < bu) then u, bu = k, v end end
+        if not u then break end
+        done[u] = true
+        for _, e in ipairs(ctx.flightEdges[u] or {}) do
+          local to, secs = e[1], e[2]
+          if byId[to] and not done[to] and (not best[to] or bu + secs < best[to]) then best[to] = bu + secs end
+        end
+      end
+      best[id] = nil
+      flightTime[id] = best
     end
   end
 
@@ -271,8 +303,14 @@ function Router.Plan(ctx)
         local wc = walkCost(u, v)
         if wc then relax(u, v, wc, { kind = "walk" }) end
         if u.kind == "flight" and v.kind == "flight" and u.c == v.c then
-          local fc = dist(u, v) * Data.FLIGHT_PATH_FACTOR / Data.FLIGHT_SPEED + TAKEOFF_COST
-          relax(u, v, fc, { kind = "flight" })
+          local fc
+          if flightTime and inNetwork[u.id] and inNetwork[v.id] then
+            local t = flightTime[u.id] and flightTime[u.id][v.id]
+            fc = t and (t + TAKEOFF_COST)
+          else
+            fc = dist(u, v) * Data.FLIGHT_PATH_FACTOR / Data.FLIGHT_SPEED + TAKEOFF_COST
+          end
+          if fc then relax(u, v, fc, { kind = "flight" }) end
         end
       end
     end

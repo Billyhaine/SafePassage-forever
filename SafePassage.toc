@@ -15,6 +15,7 @@
 Log.lua
 Data.lua
 TransportData.lua
+FlightData.lua
 Schedule.lua
 Trails.lua
 Router.lua
