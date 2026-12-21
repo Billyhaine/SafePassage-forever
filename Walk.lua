@@ -443,90 +443,70 @@ function Walk.PathSync(a, b, hazards)
   return pts, cost
 end
 
----------------------------------------------------------------------------------------------
--- Planning: fetch walking costs for the router's nodes, solve, then fetch each walk leg's path.
 -- `run` chooses synchronous (tests) or frame-sliced (in game) searches.
----------------------------------------------------------------------------------------------
--- Searching to every node on a continent takes tens of seconds in game, so each search only targets the
--- nodes that matter at its end: the NEAREST nearest stops, plus the far end itself when it's in walking range.
--- Other walks fall back to the router's straight-line estimate.
-Walk.NEAREST = 5   -- more targets make a search reach much further (8 took three times as long)
-Walk.WALK_RANGE = 3000
-
--- Walking costs out of the destination don't change as you walk towards it, so a replan reuses them. Keyed by the
--- destination, the nodes searched and the danger settings; kept for a few minutes (trails change slowly).
-local DEST_CACHE_SECONDS = 300
-local destCache = {}
 local function placeKey(n) return ("%d|%.0f|%.0f"):format(n.c, n.x, n.y) end
 local function dangerKey(state)
   local d = state.danger or {}
   return ("%s|%s|%s|%s|%d"):format(tostring(d.level), tostring(d.enemy), tostring(d.weight), tostring(d.avoidHostile),
     ns.trailsVersion or 0)
 end
-local pathCache = {}
-function Walk.ClearCache() destCache = {}; pathCache = {} end
+local function now() return (GetTime or os.clock)() end
+local function dist2(a, b) return (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 end
 
-local function costsFor(state, origin, reverse, hazards, run, done)
-  if not Walk.HasData(origin.c) then return done(nil) end
-  local other = (origin == state.start) and state.dest or state.start   -- the far end of the journey
-  local cands = {}
-  for _, n in ipairs(state.nodes) do
-    local arrival = n.kind == "hearth" or n.kind == "teleport"    -- you arrive there; you don't walk to it
-    if n ~= origin and n ~= other and n.c == origin.c and not (arrival and origin.kind == "start") then
-      cands[#cands + 1] = { n = n, d = ns.Router.dist(n, origin) }
-    end
-  end
-  table.sort(cands, function(a, b) return a.d < b.d end)
-  local targets, index = {}, {}
-  for i = 1, math.min(Walk.NEAREST, #cands) do
-    targets[#targets + 1] = cands[i].n
-    index[#targets] = cands[i].n.index
-  end
-  if other.c == origin.c and ns.Router.dist(other, origin) <= Walk.WALK_RANGE then
-    targets[#targets + 1] = other
-    index[#targets] = other.index
-  end
-  if #targets == 0 then return done({}) end
-  -- Searches are kept by where they start, what they reach and the danger settings: the destination's while you
-  -- walk towards it, and your own while you try pins from one spot.
-  local cacheKey
-  do
-    local parts = { placeKey(origin), dangerKey(state) }
-    for i, n in ipairs(targets) do parts[#parts + 1] = placeKey(n) end
-    cacheKey = table.concat(parts, ";")
-    local hit = destCache[cacheKey]
-    if hit and (GetTime or os.clock)() - hit.at < DEST_CACHE_SECONDS then
-      local byNode, reach = {}, 0
-      for i, nodeIndex in ipairs(index) do
-        byNode[nodeIndex] = hit.costs[i]
-        if hit.costs[i] then reach = reach + 1 end
-      end
-      log("walk", "%s costs: %d of %d targets reachable (reused)", origin.kind == "dest" and "destination" or "start", reach, #targets)
-      return done(byNode)
-    end
-  end
-  local t = ms()
-  run.many(origin, targets, hazards, reverse, function(costs, reason)
-    if cacheKey and costs then destCache[cacheKey] = { at = (GetTime or os.clock)(), costs = costs } end
-    local byNode, reach = {}, 0
-    if costs then
-      for i, nodeIndex in ipairs(index) do
-        byNode[nodeIndex] = costs[i]
-        if costs[i] then reach = reach + 1 end
-      end
-    end
-    log("walk", "%s costs: %d of %d targets reachable in %.0f ms%s", origin.kind == "dest" and "destination" or "start",
-      reach, #targets, ms() - t, reason and (" (" .. tostring(reason) .. ")") or "")
-    done(byNode)
-  end)
-end
-
--- onRoute(route, err, final) is called once the route is chosen, and again with final = true when the real
--- walking paths have arrived (legs carry .points).
 local function pathLength(pts)
   local n = 0
   for i = 2, #pts do n = n + math.sqrt((pts[i].x - pts[i - 1].x) ^ 2 + (pts[i].y - pts[i - 1].y) ^ 2) end
   return n
+end
+
+---------------------------------------------------------------------------------------------
+-- Walks kept between plans, found again by proximity: a walk whose ends are each within NEAR yards of a kept one
+-- reuses it (a pin nudged, a step taken), and so does a walk that starts on a kept walk's line and ends at its end
+-- (you, walking along the route): it takes the rest of that line.
+---------------------------------------------------------------------------------------------
+Walk.KEEP_NEAR = 40          -- yards
+Walk.KEEP_ON_LINE = 30       -- yards from a kept walk's line that count as on it
+Walk.KEEP_SECONDS = 900
+Walk.KEEP_MAX = 200
+local kept = {}
+
+function Walk.ClearCache() kept = {} end
+
+local function keep(from, to, dkey, points, cost)
+  table.insert(kept, 1, { c = from.c, from = { x = from.x, y = from.y }, to = { x = to.x, y = to.y }, dkey = dkey,
+    points = points, cost = cost, length = points and pathLength(points) or 0, at = now() })
+  if #kept > Walk.KEEP_MAX then kept[#kept] = nil end
+end
+
+local function reuse(from, to, dkey)
+  local near2, line2 = Walk.KEEP_NEAR ^ 2, Walk.KEEP_ON_LINE ^ 2
+  local t = now()
+  for _, e in ipairs(kept) do
+    if e.c == from.c and e.dkey == dkey and t - e.at < Walk.KEEP_SECONDS and dist2(to, e.to) <= near2 then
+      if not e.points then
+        if dist2(from, e.from) <= near2 then return nil, e.cost, "unreachable" end
+      elseif dist2(from, e.from) <= near2 then
+        local pts = { { x = from.x, y = from.y } }
+        for i = 2, #e.points - 1 do pts[#pts + 1] = e.points[i] end
+        pts[#pts + 1] = { x = to.x, y = to.y }
+        return pts, e.cost, "same ends"
+      else
+        -- Your position on the kept line: the nearest point, then the rest of the line.
+        local best, bestD
+        for i, p in ipairs(e.points) do
+          local d = dist2(from, p)
+          if not bestD or d < bestD then best, bestD = i, d end
+        end
+        if bestD and bestD <= line2 and best < #e.points then
+          local pts = { { x = from.x, y = from.y } }
+          for i = best + 1, #e.points - 1 do pts[#pts + 1] = e.points[i] end
+          pts[#pts + 1] = { x = to.x, y = to.y }
+          local rest = pathLength(pts)
+          return pts, e.cost * rest / math.max(1, e.length), "on the line"
+        end
+      end
+    end
+  end
 end
 
 local function setPoints(leg, points)
@@ -536,58 +516,91 @@ local function setPoints(leg, points)
   end
 end
 
+---------------------------------------------------------------------------------------------
+-- Planning, walk by walk: the route is chosen on straight-line walking estimates (which only ever understate a
+-- walk), then each walk on it is searched for real; with those costs filled in the route is chosen again, until it
+-- uses only walks already searched. Only the walks a route might take are ever searched, and each search is the
+-- drawn line as well.
+---------------------------------------------------------------------------------------------
+Walk.MAX_ROUNDS = 6
+local UNREACHABLE = 1e9
+
 function Walk.Plan(ctx, run, onRoute)
   local state = ns.Router.Plan(setmetatable({ nodesOnly = true }, { __index = ctx }))
-  -- Every search keeps to the passes between zones (see BorderHazards), so the costs the route is chosen on
-  -- are the walks that will be drawn.
+  -- Every search keeps to the passes between zones (see BorderHazards).
   local hazards = Walk.BorderHazards(Walk.Hazards(state.danger, state.exempt))
-  costsFor(state, state.start, false, hazards, run, function(fromStart)
-    -- Costs to the destination come from a forward search out of it: walking costs are close to symmetric,
-    -- and the engine's reverse search can't use its shortcut links, which made it many times slower.
-    costsFor(state, state.dest, false, hazards, run, function(toDest)
-      ctx.walk = { fromStart = fromStart, toDest = toDest }
-      local route, err = ns.Router.Plan(ctx)
-      if route then
-        local kinds = {}
-        for i, leg in ipairs(route.legs) do kinds[i] = leg.kind end
-        log("walk", "route: %s, %.0f s", table.concat(kinds, " > "), route.total)
+  local dkey = dangerKey(state)
+  local pairs_, found = {}, {}
+  ctx.walk = { pairs = pairs_ }
+  local searched, reused = 0, 0
+
+  local function walksOf(route)
+    local out = {}
+    for _, leg in ipairs(route.legs) do
+      if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then out[#out + 1] = leg end
+    end
+    return out
+  end
+
+  local function finish(route)
+    for _, leg in ipairs(walksOf(route)) do
+      local f = found[leg.from.index * 4096 + leg.to.index]
+      setPoints(leg, f and f.points)
+      -- Show the time the walk takes on the ground drawn (costs carry the hazard pricing, not time).
+      if leg.points and ctx.runSpeed then
+        local yards = pathLength(leg.points)
+        local secs = yards / ctx.runSpeed
+        route.total = route.total + secs - (leg.seconds or 0)
+        leg.seconds, leg.yards = secs, yards
+      end
+    end
+    log("walk", "walks searched %d, reused %d", searched, reused)
+    onRoute(route, nil, true)
+  end
+
+  local function round(n)
+    local route, err = ns.Router.Plan(ctx)
+    if not route then
+      log("walk", "no route: %s", tostring(err))
+      return onRoute(nil, err, true)
+    end
+    local kinds = {}
+    for i, leg in ipairs(route.legs) do kinds[i] = leg.kind end
+    log("walk", "round %d: %s, %.0f s", n, table.concat(kinds, " > "), route.total)
+    local todo = {}
+    for _, leg in ipairs(walksOf(route)) do
+      if not found[leg.from.index * 4096 + leg.to.index] then todo[#todo + 1] = leg end
+    end
+    if #todo == 0 or n > Walk.MAX_ROUNDS then return finish(route) end
+    if n == 1 then onRoute(route, nil, false) end
+    local pending = #todo
+    for _, leg in ipairs(todo) do
+      local key = leg.from.index * 4096 + leg.to.index
+      local function done(points, cost, how)
+        if type(cost) ~= "number" or not points or #points < 2 then points, cost = nil, UNREACHABLE end
+        found[key] = { points = points, cost = cost }
+        pairs_[key] = cost
+        log("walk", "walk %s -> %s: %s, %.0f yd%s", tostring(leg.from.name), tostring(leg.to.name),
+          points and (#points .. " points") or "no way", cost < UNREACHABLE and cost or -1, how and (" (" .. how .. ")") or "")
+        pending = pending - 1
+        if pending == 0 then round(n + 1) end
+      end
+      local pts, cost, how = reuse(leg.from, leg.to, dkey)
+      if how then
+        reused = reused + 1
+        done(pts, cost, "kept: " .. how)
       else
-        log("walk", "no route: %s", tostring(err))
-      end
-      if not route then return onRoute(nil, err, true) end
-      local walks = {}
-      for _, leg in ipairs(route.legs) do
-        if leg.kind == "walk" and leg.from.c == leg.to.c and Walk.HasData(leg.from.c) then walks[#walks + 1] = leg end
-      end
-      -- onRoute(route, err, final): final once every walk has its terrain path.
-      onRoute(route, nil, #walks == 0)
-      local pending = #walks
-      for _, leg in ipairs(walks) do
+        searched = searched + 1
         local t = ms()
-        local pk = placeKey(leg.from) .. ">" .. placeKey(leg.to) .. ";" .. dangerKey(state)
-        local hit = pathCache[pk]
-        local legPath = Walk.LegPath
-        if hit and (GetTime or os.clock)() - hit.at < DEST_CACHE_SECONDS then
-          legPath = function(_, _, _, _, cb) cb(hit.points, hit.cost) end   -- the same walk as last time
-        end
-        legPath(run, leg.from, leg.to, hazards, function(points, cost)
-          if not hit and points then pathCache[pk] = { at = (GetTime or os.clock)(), points = points, cost = cost } end
-          log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
-            points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
-          setPoints(leg, points)
-          -- Show the time the walk takes on the ground drawn (costs carry the hazard pricing, not time).
-          if leg.points and ctx.runSpeed then
-            local yards = pathLength(leg.points)
-            local secs = yards / ctx.runSpeed
-            route.total = route.total + secs - (leg.seconds or 0)
-            leg.seconds, leg.yards = secs, yards
-          end
-          pending = pending - 1
-          if pending == 0 then onRoute(route, nil, true) end
+        Walk.LegPath(run, leg.from, leg.to, hazards, function(points, c)
+          if type(c) ~= "number" or not points or #points < 2 then points, c = nil, nil end
+          keep(leg.from, leg.to, dkey, points, c or UNREACHABLE)
+          done(points, c, ("%.0f ms"):format(ms() - t))
         end)
       end
-    end)
-  end)
+    end
+  end
+  round(1)
 end
 
 -- Runners -------------------------------------------------------------------------------------

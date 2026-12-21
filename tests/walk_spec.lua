@@ -128,25 +128,30 @@ do
   ns.trails = nil
 end
 
--- 4b. Walking on towards a far destination reuses the search out of it.
+-- 4b. Walks are kept: walking along the drawn route, or nudging the pin, plans again without new searches.
 do
-  local to = world("Westfall", 0.56, 0.48)
-  local flights = {}
-  for i = 1, 6 do flights[i] = { id = i, name = "FM" .. i, c = 0, x = to.x + i * 300, y = to.y + i * 200, faction = "A" } end
+  local from, to = world("Elwynn Forest", 0.42, 0.66), world("Westfall", 0.56, 0.48)
   local searches = 0
-  local runner = { path = ns.Walk.syncRunner.path,
-    many = function(...) searches = searches + 1; return ns.Walk.syncRunner.many(...) end }
-  local function plan(from)
-    local c = ctxFor("A", 20, from, to); c.flights = flights
-    local r; ns.Walk.Plan(c, runner, function(x) r = x end); return r
+  local realLeg = ns.Walk.LegPath
+  ns.Walk.LegPath = function(...) searches = searches + 1; return realLeg(...) end
+  local function plan(a, b)
+    local r; ns.Walk.Plan(ctxFor("A", 20, a, b), ns.Walk.syncRunner, function(x, _, f) if f then r = x end end); return r
   end
   ns.Walk.ClearCache()
-  plan(world("Dun Morogh", 0.47, 0.52))
-  check("first plan searches from both ends", searches == 2, searches)
+  local r = plan(from, to)
+  check("first plan searches its walks", searches >= 1, searches)
+  local pts = r and r.legs[1].points
+  local along = pts and pts[math.floor(#pts / 3)]
   searches = 0
-  local r = plan(world("Dun Morogh", 0.48, 0.53))
-  check("replan after moving searches only from you", searches == 1, searches)
-  check("replan still finds a route", r ~= nil)
+  local r2 = plan({ c = along.c, x = along.x + 5, y = along.y - 5 }, to)
+  check("walking along the route: no new search", searches == 0 and r2 ~= nil, searches)
+  searches = 0
+  local r3 = plan(from, { c = to.c, x = to.x + 20, y = to.y + 15 })
+  check("pin nudged 25 yards: no new search", searches == 0 and r3 ~= nil, searches)
+  searches = 0
+  plan(from, { c = to.c, x = to.x + 400, y = to.y })
+  check("pin moved far: searched again", searches >= 1, searches)
+  ns.Walk.LegPath = realLeg
 end
 
 -- 4c. Ironforge to the middle of the Wetlands: the ground allows a walk straight down the ridge, but nobody takes
@@ -205,8 +210,9 @@ do
   -- A new plan cancels the old one's searches; only the newest plan's answer lands.
   local first, second = 0, 0
   ns.Walk.ClearCache()   -- (a kept search answers at once, with nothing to cancel)
-  ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function() first = first + 1 end)
-  ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function() second = second + 1 end)
+  -- (the first, estimated route is told at once; what matters is that no finished one comes from the old plan)
+  ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(_, _, f) if f then first = first + 1 end end)
+  ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function(_, _, f) if f then second = second + 1 end end)
   drain()
   check("replaced plan stays silent", first == 0, first)
   check("newest plan answers", second >= 1, second)

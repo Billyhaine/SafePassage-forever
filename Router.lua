@@ -272,6 +272,9 @@ function Router.Plan(ctx)
         m = false
       else
         local mult = danger:Walk(u, v, exempt, false)
+        -- Planning walk by walk (Walk.lua), a straight line through a hostile town isn't the walk: the search goes
+        -- round it, so it stays a candidate at a little more than its length until searched.
+        if not mult and walk and walk.pairs then mult = 1.2 end
         m = mult and (d / runSpeed) * mult or false
       end
       walkMemo[k] = m
