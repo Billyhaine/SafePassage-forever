@@ -84,7 +84,8 @@ local function planNow()
     ns.Walk.Plan(ctx, runner, function(route, perr, final)
       if final and runner.done then runner.done() end
       if not current or current.key ~= key then return end
-      log("plan", "terrain %s after %.0f ms", final and "route finished" or "plan", ns.Ms() - t0)
+      log("plan", "terrain %s after %.0f ms (zone lookups via C_Map so far: %d)", final and "route finished" or "plan",
+        ns.Ms() - t0, Game.mapZoneLookups or 0)
       UI.ShowRoute(route or quick, name, route and perr or qerr)
       if final and route then
         UI.SetLine(route, key)
@@ -140,6 +141,12 @@ local function routeToUserWaypoint()
   if not p then return false end
   if current and current.uiMapID == p.uiMapID and math.abs(current.mx - p.position.x) < 1e-4
     and math.abs(current.my - p.position.y) < 1e-4 then
+    -- Same pin: a plan already under way from about here stands (the login events repeat the pin).
+    local me = Game.PlayerWorld()
+    local busy = pending or (ns.Walk and ns.Walk.Busy())
+    if busy and me and lastPlanPos and me.c == lastPlanPos.c and Router.dist(me, lastPlanPos) < REPLAN_MOVED then
+      return true
+    end
     plan()
   else
     ns.RouteToMapPoint(p.uiMapID, p.position.x, p.position.y)

@@ -204,6 +204,7 @@ do
 
   -- A new plan cancels the old one's searches; only the newest plan's answer lands.
   local first, second = 0, 0
+  ns.Walk.ClearCache()   -- (a kept search answers at once, with nothing to cancel)
   ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function() first = first + 1 end)
   ns.Walk.Plan(ctx, ns.Walk.AsyncRunner(), function() second = second + 1 end)
   drain()

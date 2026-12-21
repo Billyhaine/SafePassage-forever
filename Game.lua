@@ -80,7 +80,26 @@ local function resolvePlace(p)
 end
 
 -- Zone name at a world position.
+-- Zone name at a world position: from the baked 64-yard squares when they cover it (a table lookup), else asked
+-- of C_Map (several calls; searches ask thousands of points).
+local zoneNames = {}
 function Game.ZoneAt(c, x, y)
+  local id = ns.Walk and ns.Walk.ZoneId and ns.Walk.ZoneId(c, x, y, true)
+  if id then
+    local name = zoneNames[id]
+    if name == nil then
+      local info = C_Map.GetMapInfo(id)
+      name = info and safe(info.name) or false
+      zoneNames[id] = name
+    end
+    if name then return name end
+  end
+  return Game.ZoneAtMap(c, x, y)
+end
+
+Game.mapZoneLookups = 0     -- dev log: how often a search had to ask C_Map
+function Game.ZoneAtMap(c, x, y)
+  Game.mapZoneLookups = Game.mapZoneLookups + 1
   local ok, mapID, pos = pcall(C_Map.GetMapPosFromWorldPos, c, CreateVector2D(x, y))
   if not ok or not mapID then return nil end
   local info = C_Map.GetMapInfo(mapID)

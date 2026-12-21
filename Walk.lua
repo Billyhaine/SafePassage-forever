@@ -84,8 +84,11 @@ function Walk.Hazards(danger, exempt)
 
   local function Chord(map, ax, ay, bx, by)
     local worst = 1
+    local minX, maxX = math.min(ax, bx), math.max(ax, bx)
+    local minY, maxY = math.min(ay, by), math.max(ay, by)
     for _, t in ipairs(danger.towns) do
-      if t.c == map and not (exempt and exempt[t]) and segDist(t.x, t.y, ax, ay, bx, by) <= t.r then
+      if t.c == map and t.x + t.r >= minX and t.x - t.r <= maxX and t.y + t.r >= minY and t.y - t.r <= maxY
+        and not (exempt and exempt[t]) and segDist(t.x, t.y, ax, ay, bx, by) <= t.r then
         worst = avoid and TOWN_COST or 2
       end
     end
@@ -194,7 +197,7 @@ local CITY_ZONE = { [1453] = 1429, [1455] = 1426, [1454] = 1411, [1456] = 1412, 
 -- (Vendor/ShortestPathForever/Data/ZoneCells.lua): a table lookup where C_Map costs several calls.
 local ZONE_CELL = 64
 local zoneColumns = {}
-function Walk.ZoneId(map, x, y)
+function Walk.ZoneId(map, x, y, raw)
   local grid = ns.ZoneCells and ns.ZoneCells[map]
   if not grid then return nil end
   local i, j = math.floor(x / ZONE_CELL), math.floor(y / ZONE_CELL)
@@ -219,18 +222,63 @@ function Walk.ZoneId(map, x, y)
     if j < runs[k] then
       local z = runs[k + 1]
       if z == 0 then return nil end
-      return CITY_ZONE[z] or z
+      return raw and z or CITY_ZONE[z] or z
     end
   end
   return nil
+end
+
+-- Whether a road lies within about 32-64 yards: road coverage summarised per 32-yard square (scanned once each),
+-- read for the 3 x 3 squares around the point. Much cheaper than NearestRoad's ring search, asked per cell.
+local ROAD_SQ = 32
+local roadSquares = {}
+local function roadInSquare(map, i, j)
+  local m = roadSquares[map]
+  if not m then m = {}; roadSquares[map] = m end
+  local k = i * 65536 + j
+  local v = m[k]
+  if v ~= nil then return v end
+  v = false
+  local Grid = ns.PathGrid
+  local ok, st = pcall(Grid.State, map)
+  if ok and st and st.cs then
+    local cs, C, ny = st.cs, st.C, st.ny
+    local gx0, gy0 = math.floor((i * ROAD_SQ - st.x0) / cs), math.floor((j * ROAD_SQ - st.y0) / cs)
+    local n = math.ceil(ROAD_SQ / cs)
+    for gx = gx0, gx0 + n - 1 do
+      for gy = gy0, gy0 + n - 1 do
+        if gx >= 0 and gy >= 0 and gx < st.GX and gy < st.GY then
+          local set = Grid.roads(st, math.floor(gx / C) * ny + math.floor(gy / C))
+          local cov = set and set[(gx % C) * C + gy % C]
+          if cov and cov >= Walk.ROAD_MIN then v = true break end
+        end
+      end
+      if v then break end
+    end
+  end
+  m[k] = v
+  return v
+end
+
+function Walk.RoadNear(map, x, y)
+  if not (ns.PathGrid and ns.PathGrid.State and ns.PathGrid.roads and Walk.HasData(map)) then return false end
+  local i, j = math.floor(x / ROAD_SQ), math.floor(y / ROAD_SQ)
+  for di = -1, 1 do
+    for dj = -1, 1 do
+      if roadInSquare(map, i + di, j + dj) then return true end
+    end
+  end
+  return false
 end
 
 -- Whether a point is on a zone border (its square or a neighbouring one is another zone) away from any road.
 function Walk.BorderCheck()
   local memo = {}
   local function offRoadBorder(map, x, y)
-    local k = map .. ":" .. math.floor(x / 24) .. ":" .. math.floor(y / 24)
-    local v = memo[k]
+    local mm = memo[map]
+    if not mm then mm = {}; memo[map] = mm end
+    local k = (math.floor(x / 24) + 32768) * 65536 + math.floor(y / 24) + 32768
+    local v = mm[k]
     if v ~= nil then return v end
     v = false
     local z = Walk.ZoneId(map, x, y)
@@ -240,9 +288,9 @@ function Walk.BorderCheck()
         local o = Walk.ZoneId(map, x + d[1], y + d[2])
         if o and o ~= z then v = true break end
       end
-      if v and Walk.NearestRoad(map, x, y, Walk.BORDER_ROAD) then v = false end
+      if v and Walk.RoadNear(map, x, y) then v = false end
     end
-    memo[k] = v
+    mm[k] = v
     return v
   end
   return offRoadBorder
@@ -260,7 +308,7 @@ function Walk.OffRoadCrossing(points)
     for s = 0, steps do
       local x, y = a.x + (b.x - a.x) * s / steps, a.y + (b.y - a.y) * s / steps
       local z = Walk.ZoneId(c, x, y)
-      if z and prevZone and z ~= prevZone and not Walk.NearestRoad(c, x, y, Walk.BORDER_ROAD) then
+      if z and prevZone and z ~= prevZone and not Walk.RoadNear(c, x, y) then
         return { c = c, x = x, y = y, from = prevZone, to = z }
       end
       if z then prevZone = z end
@@ -305,16 +353,23 @@ function Walk.BorderHazards(base)
   h.Near = function(map, minX, minY, maxX, maxY)
     return base.Near(map, minX, minY, maxX, maxY) or straddles(map, minX, minY, maxX, maxY)
   end
-  -- A long edge is charged where it passes through the border band away from a road, read every 32 yards.
+  -- A long edge is charged where it passes through the border band away from a road, read every 64 yards (the
+  -- band is twice that wide). The engine asks for the same edges again and again, so answers are kept.
+  local chordMemo = {}
   h.Chord = function(map, ax, ay, bx, by)
-    local f = base.Chord(map, ax, ay, bx, by)
+    local k = map .. ":" .. math.floor(ax) .. ":" .. math.floor(ay) .. ":" .. math.floor(bx) .. ":" .. math.floor(by)
+    local f = chordMemo[k]
+    if f then return f end
+    f = base.Chord(map, ax, ay, bx, by)
     local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
-    local steps = math.max(1, math.ceil(len / 32))
+    local steps = math.max(1, math.ceil(len / 64))
     for i = 0, steps do
       if offRoad(map, ax + (bx - ax) * i / steps, ay + (by - ay) * i / steps) then
-        return math.max(f, Walk.BORDER_FACTOR)
+        f = math.max(f, Walk.BORDER_FACTOR)
+        break
       end
     end
+    chordMemo[k] = f
     return f
   end
   h.Charged = function(map, minX, minY, maxX, maxY)
@@ -395,7 +450,7 @@ end
 -- Searching to every node on a continent takes tens of seconds in game, so each search only targets the
 -- nodes that matter at its end: the NEAREST nearest stops, plus the far end itself when it's in walking range.
 -- Other walks fall back to the router's straight-line estimate.
-Walk.NEAREST = 8
+Walk.NEAREST = 5   -- more targets make a search reach much further (8 took three times as long)
 Walk.WALK_RANGE = 3000
 
 -- Walking costs out of the destination don't change as you walk towards it, so a replan reuses them. Keyed by the
@@ -408,7 +463,8 @@ local function dangerKey(state)
   return ("%s|%s|%s|%s|%d"):format(tostring(d.level), tostring(d.enemy), tostring(d.weight), tostring(d.avoidHostile),
     ns.trailsVersion or 0)
 end
-function Walk.ClearCache() destCache = {} end
+local pathCache = {}
+function Walk.ClearCache() destCache = {}; pathCache = {} end
 
 local function costsFor(state, origin, reverse, hazards, run, done)
   if not Walk.HasData(origin.c) then return done(nil) end
@@ -431,9 +487,10 @@ local function costsFor(state, origin, reverse, hazards, run, done)
     index[#targets] = other.index
   end
   if #targets == 0 then return done({}) end
-  -- Only the destination's search is cached, and not when your own position is one of its targets.
+  -- Searches are kept by where they start, what they reach and the danger settings: the destination's while you
+  -- walk towards it, and your own while you try pins from one spot.
   local cacheKey
-  if origin.kind == "dest" and targets[#targets] ~= other then   -- (your position changes as you walk)
+  do
     local parts = { placeKey(origin), dangerKey(state) }
     for i, n in ipairs(targets) do parts[#parts + 1] = placeKey(n) end
     cacheKey = table.concat(parts, ";")
@@ -444,7 +501,7 @@ local function costsFor(state, origin, reverse, hazards, run, done)
         byNode[nodeIndex] = hit.costs[i]
         if hit.costs[i] then reach = reach + 1 end
       end
-      log("walk", "destination costs: %d of %d targets reachable (reused)", reach, #targets)
+      log("walk", "%s costs: %d of %d targets reachable (reused)", origin.kind == "dest" and "destination" or "start", reach, #targets)
       return done(byNode)
     end
   end
@@ -507,7 +564,14 @@ function Walk.Plan(ctx, run, onRoute)
       local pending = #walks
       for _, leg in ipairs(walks) do
         local t = ms()
-        Walk.LegPath(run, leg.from, leg.to, hazards, function(points, cost)
+        local pk = placeKey(leg.from) .. ">" .. placeKey(leg.to) .. ";" .. dangerKey(state)
+        local hit = pathCache[pk]
+        local legPath = Walk.LegPath
+        if hit and (GetTime or os.clock)() - hit.at < DEST_CACHE_SECONDS then
+          legPath = function(_, _, _, _, cb) cb(hit.points, hit.cost) end   -- the same walk as last time
+        end
+        legPath(run, leg.from, leg.to, hazards, function(points, cost)
+          if not hit and points then pathCache[pk] = { at = (GetTime or os.clock)(), points = points, cost = cost } end
           log("walk", "path %s -> %s: %s points, %s yd, %.0f ms", tostring(leg.from.name), tostring(leg.to.name),
             points and #points or "no", type(cost) == "number" and ("%.0f"):format(cost) or tostring(cost), ms() - t)
           setPoints(leg, points)
