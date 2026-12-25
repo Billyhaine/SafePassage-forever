@@ -122,6 +122,7 @@ Game.towns, Game.transports, Game.unresolved = {}, {}, {}
 
 function Game.ResolveStatic()
   wipe(Game.towns); wipe(Game.transports); wipe(Game.unresolved)
+  if Game.ClearBindGuess then Game.ClearBindGuess() end
   for _, t in ipairs(Data.towns) do
     local w = resolvePlace(t)
     if w then
@@ -201,21 +202,72 @@ end
 ---------------------------------------------------------------------------------------------
 -- Hearthstone
 ---------------------------------------------------------------------------------------------
+-- Where the Hearthstone (and Astral Recall) is set: the name the game gives, and the place. The place is exact when
+-- SafePassage saw the bind or an arrival there; otherwise it comes from the inn list, or the flight master or town
+-- of that name, and is marked approximate; nil when none of those know the name.
+function Game.BindName()
+  return GetBindLocation and safe(GetBindLocation()) or nil
+end
+
+local bindGuess = {}
+function Game.ClearBindGuess() wipe(bindGuess) end
+function Game.BindPoint()
+  local name = Game.BindName()
+  local h = SafePassageCharDB.hearth
+  if h and (not name or h.bind == name or (not h.bind and h.name == "Hearth: " .. name)) then return h, "exact" end
+  if not name then return nil end
+  if bindGuess[name] ~= nil then return bindGuess[name] or nil, bindGuess[name] and "approximate" end
+  local w
+  local inn = Data.inns and Data.inns[name]
+  if inn then
+    local id = Game.ZoneID(inn[1])
+    w = id and Game.ToWorld(id, inn[2], inn[3])
+  end
+  if not w then
+    for _, n in pairs(SafePassageDB.taxi or {}) do
+      if n.name and n.name:match("^[^,]+") == name then w = { c = n.c, x = n.x, y = n.y } break end
+    end
+  end
+  if not w then
+    for _, t in ipairs(Game.towns or {}) do
+      if t.name == name then w = { c = t.c, x = t.x, y = t.y } break end
+    end
+  end
+  if w then w = { c = w.c, x = w.x, y = w.y, name = "Hearth: " .. name, bind = name, approx = true } end
+  bindGuess[name] = w or false
+  if ns.Log then
+    ns.Log("hearth", "bind %s: %s", name, w and ("approximate place c=%d (%.0f, %.0f)"):format(w.c, w.x, w.y) or "place unknown")
+  end
+  return w, w and "approximate"
+end
+
+-- A readable line for the bind, for /sp status and the panel.
+function Game.BindText()
+  local name = Game.BindName()
+  local p, how = Game.BindPoint()
+  if not name and not p then return "not known" end
+  return (name or (p and p.name) or "?") .. (p and (how == "exact" and "" or " (approximate place)") or " (place not known yet)")
+end
+
 function Game.RecordBind()
   local w = Game.PlayerWorld()
   if w then
-    w.name = "Hearth: " .. (GetBindLocation() or "inn")
+    local name = Game.BindName()
+    w.name = "Hearth: " .. (name or "inn")
+    w.bind = name
     SafePassageCharDB.hearth = w
+    wipe(bindGuess)
     if ns.Log then ns.Log("hearth", "bind point set: %s c=%d (%.0f, %.0f)", w.name, w.c, w.x, w.y) end
   end
 end
 
+-- Arriving by Hearthstone or Astral Recall lands at the bind point: record it. Self-correcting.
+local BIND_SPELLS = { [HEARTH_SPELL] = true, [556] = true }   -- Hearthstone, Astral Recall
 local hearthCast
 function Game.OnSpellSucceeded(unit, _, spellID)
-  if unit == "player" and safe(spellID) == HEARTH_SPELL then hearthCast = true end
+  if unit == "player" and BIND_SPELLS[safe(spellID)] then hearthCast = true end
 end
 
--- After arriving by hearthstone, the arrival point is the bind point. Self-correcting.
 function Game.OnEnteringWorld()
   if hearthCast then
     hearthCast = nil
@@ -224,7 +276,7 @@ function Game.OnEnteringWorld()
 end
 
 function Game.Hearth()
-  local h = SafePassageCharDB.hearth
+  local h = Game.BindPoint()
   if not h then return nil end
   local count = C_Item and C_Item.GetItemCount and C_Item.GetItemCount(Data.HEARTH_ITEM) or GetItemCount(Data.HEARTH_ITEM)
   if not safe(count) or count < 1 then return nil end
@@ -330,6 +382,21 @@ local function spellKnown(id)
   return false
 end
 
+-- Whether the game says it can be used now: for an item, that the character meets its requirements (an
+-- engineering transporter needs the skill); for a spell, that it can be cast with the bags as they are (Forever
+-- can waive reagents, so they aren't counted here).
+local function castable(t)
+  if t.item then
+    if not (C_Item and C_Item.IsUsableItem) then return true end
+    local ok, usable = pcall(C_Item.IsUsableItem, t.item)
+    return ok and safe(usable) == true
+  end
+  local IsSpellUsable = C_Spell and C_Spell.IsSpellUsable or IsUsableSpell
+  if not IsSpellUsable then return true end
+  local ok, usable, noPower = pcall(IsSpellUsable, t.spell)
+  return ok and (safe(usable) == true or safe(noPower) == true)
+end
+
 local function spellReady(id)
   if C_Spell and C_Spell.GetSpellCooldown then
     local ok, cd = pcall(C_Spell.GetSpellCooldown, id)
@@ -387,23 +454,20 @@ function Game.Teleports()
     if t.spell ~= HEARTH_SPELL_ID and t.item ~= HEARTH_ITEM_ID then     -- the Hearthstone has its own setting
       local usable
       if t.item then
-        usable = itemCount(t.item) > 0 and itemReady(t.item)
+        usable = itemCount(t.item) > 0 and itemReady(t.item) and (t.bind or castable(t))
       else
-        usable = spellKnown(t.spell) and spellReady(t.spell)
+        usable = spellKnown(t.spell) and spellReady(t.spell) and castable(t)
       end
-      if usable and t.reagents then
-        for item, n in pairs(t.reagents) do
-          if itemCount(item) < n then usable = false end
-        end
-      end
-      local to = t.to
+      local to, bindName = t.to, nil
       if usable and t.bind then
-        local h = SafePassageCharDB.hearth
+        local h = Game.BindPoint()
         to = h and { map = h.c, x = h.x, y = h.y } or nil
+        bindName = h and h.bind
       end
       if usable and to then
         local cost = (t.cast or 0) / 1000 + LOAD_SECONDS + (t.requiresEquip and 5 or 0)
         local name = t.item and itemName(t.item) or spellName(t.spell)
+        if bindName then name = name .. " to " .. bindName end
         out[#out + 1] = { name = name, c = to.map, x = to.x, y = to.y, cost = cost, icon = iconOf(t) }
       end
     end

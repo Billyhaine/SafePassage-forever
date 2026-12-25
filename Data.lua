@@ -71,6 +71,55 @@ Data.zones = {
 }
 
 -- Guarded towns. r = radius in yards. Whole capital cities are handled via zones[].city.
+-- Innkeepers by the bind name GetBindLocation gives, for a Hearthstone set before SafePassage saw it (zone map
+-- fractions, approximate). A bind the addon sees, or arriving by Hearthstone or Astral Recall, records the exact place.
+Data.inns = {
+  -- Alliance
+  ["Goldshire"] = { "Elwynn Forest", 0.438, 0.659 },
+  ["Kharanos"] = { "Dun Morogh", 0.474, 0.525 },
+  ["Dolanaar"] = { "Teldrassil", 0.556, 0.598 },
+  ["Stormwind City"] = { "Stormwind City", 0.526, 0.657 },
+  ["Trade District"] = { "Stormwind City", 0.526, 0.657 },
+  ["Ironforge"] = { "Ironforge", 0.181, 0.514 },
+  ["Darnassus"] = { "Darnassus", 0.674, 0.157 },
+  ["Lakeshire"] = { "Redridge Mountains", 0.270, 0.448 },
+  ["Sentinel Hill"] = { "Westfall", 0.529, 0.537 },
+  ["Darkshire"] = { "Duskwood", 0.739, 0.444 },
+  ["Thelsamar"] = { "Loch Modan", 0.355, 0.484 },
+  ["Menethil Harbor"] = { "Wetlands", 0.107, 0.609 },
+  ["Southshore"] = { "Hillsbrad Foothills", 0.512, 0.589 },
+  ["Auberdine"] = { "Darkshore", 0.370, 0.441 },
+  ["Astranaar"] = { "Ashenvale", 0.370, 0.492 },
+  ["Stonetalon Peak"] = { "Stonetalon Mountains", 0.356, 0.058 },
+  ["Nijel's Point"] = { "Desolace", 0.662, 0.066 },
+  ["Theramore Isle"] = { "Dustwallow Marsh", 0.666, 0.452 },
+  ["Feathermoon Stronghold"] = { "Feralas", 0.310, 0.434 },
+  ["Aerie Peak"] = { "The Hinterlands", 0.139, 0.416 },
+  -- Horde
+  ["Razor Hill"] = { "Durotar", 0.515, 0.416 },
+  ["Bloodhoof Village"] = { "Mulgore", 0.466, 0.610 },
+  ["Brill"] = { "Tirisfal Glades", 0.617, 0.520 },
+  ["Orgrimmar"] = { "Orgrimmar", 0.541, 0.684 },
+  ["Thunder Bluff"] = { "Thunder Bluff", 0.458, 0.646 },
+  ["Undercity"] = { "Undercity", 0.677, 0.379 },
+  ["The Crossroads"] = { "The Barrens", 0.519, 0.299 },
+  ["Camp Taurajo"] = { "The Barrens", 0.456, 0.590 },
+  ["Sun Rock Retreat"] = { "Stonetalon Mountains", 0.474, 0.620 },
+  ["Tarren Mill"] = { "Hillsbrad Foothills", 0.628, 0.190 },
+  ["Hammerfall"] = { "Arathi Highlands", 0.738, 0.326 },
+  ["Grom'gol Base Camp"] = { "Stranglethorn Vale", 0.314, 0.296 },
+  ["Kargath"] = { "Badlands", 0.026, 0.460 },
+  ["Shadowprey Village"] = { "Desolace", 0.241, 0.682 },
+  ["Camp Mojache"] = { "Feralas", 0.748, 0.452 },
+  ["Splintertree Post"] = { "Ashenvale", 0.739, 0.606 },
+  -- Neutral
+  ["Ratchet"] = { "The Barrens", 0.620, 0.394 },
+  ["Booty Bay"] = { "Stranglethorn Vale", 0.270, 0.773 },
+  ["Gadgetzan"] = { "Tanaris", 0.526, 0.279 },
+  ["Everlook"] = { "Winterspring", 0.614, 0.388 },
+  ["Cenarion Hold"] = { "Silithus", 0.519, 0.392 },
+}
+
 Data.towns = {
   -- Alliance
   { name = "Goldshire",         zone = "Elwynn Forest",       x = 0.421, y = 0.659, r = 150, faction = "A" },

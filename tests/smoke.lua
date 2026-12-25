@@ -150,7 +150,9 @@ _G.UnitClass = function() return "Mage", "MAGE" end
 _G.IsResting = function() return false end
 _G.UnitExists = function() return false end
 _G.C_SpellBook = { IsSpellKnown = function(id) return id == 3561 end }
-_G.C_Spell = { GetSpellCooldown = function() return { startTime = 0, duration = 0 } end, GetSpellName = function(id) return "Teleport: Stormwind" end }
+_G.C_Spell = { GetSpellCooldown = function() return { startTime = 0, duration = 0 } end, GetSpellName = function(id) return "Teleport: Stormwind" end,
+  -- castable only with a rune in the bags, as on a client that asks for reagents
+  IsSpellUsable = function(id) return C_Item.GetItemCount(17031) > 0, false end }
 C_Item.GetItemCount = function(id) if id == 17031 then return 3 end if id == 6948 then return 1 end return 0 end
 _G.date = os.date
 _G.debugstack = function() return "stack" end
@@ -311,7 +313,36 @@ local names = {}
 for _, t in ipairs(tps) do names[#names + 1] = t.name end
 check("known, reagent-ready teleport offered", #tps == 1 and tps[1].name == "Teleport: Stormwind", table.concat(names, ", "))
 C_Item.GetItemCount = function(id) if id == 6948 then return 1 end return 0 end
-check("no rune, no teleport", #ns.Game.Teleports() == 0)
+check("not castable (no rune), no teleport", #ns.Game.Teleports() == 0)
+-- An engineering transporter in the bags is offered only when the character can use it.
+do
+  local savedTeleports, savedCount, savedUsable = ns.Teleports, C_Item.GetItemCount, C_Item.IsUsableItem
+  ns.Teleports = { { item = 18984, cast = 10000, to = { map = 1, x = 7000, y = -2000 } } }
+  C_Item.GetItemCount = function(id) if id == 18984 then return 1 end return 0 end
+  C_Item.GetItemCooldown = C_Item.GetItemCooldown or function() return 0, 0 end
+  C_Item.IsUsableItem = function() return false end
+  check("transporter without the skill not offered", #ns.Game.Teleports() == 0)
+  C_Item.IsUsableItem = function() return true end
+  check("transporter offered when usable", #ns.Game.Teleports() == 1)
+  ns.Teleports, C_Item.GetItemCount, C_Item.IsUsableItem = savedTeleports, savedCount, savedUsable
+end
+-- Astral Recall goes to the bind point, found by its name when SafePassage never saw the bind, and says where.
+do
+  local saved, savedHearth = ns.Teleports, SafePassageCharDB.hearth
+  ns.Teleports = { { spell = 556, bind = true, cast = 10000 } }
+  SafePassageCharDB.hearth = nil
+  _G.GetBindLocation = function() return "Darkshire" end
+  ns.Game.ClearBindGuess()
+  local savedName, savedKnown = C_Spell.GetSpellName, C_SpellBook.IsSpellKnown
+  C_Spell.GetSpellName = function() return "Astral Recall" end
+  C_SpellBook.IsSpellKnown = function(id) return id == 556 end
+  C_Item.GetItemCount = function(id) if id == 17031 then return 1 end return 0 end
+  local tp = ns.Game.Teleports()[1]
+  check("Astral Recall offered to the inn by name", tp and tp.name == "Astral Recall to Darkshire", tp and tp.name)
+  check("bind shown as approximate", ns.Game.BindText() == "Darkshire (approximate place)", ns.Game.BindText())
+  C_Spell.GetSpellName, C_SpellBook.IsSpellKnown = savedName, savedKnown
+  ns.Teleports, SafePassageCharDB.hearth = saved, savedHearth
+end
 SafePassageDB.options.useTeleports = false
 SlashCmdList.SAFEPASSAGE("teleports")
 check("/sp teleports toggles", SafePassageDB.options.useTeleports == true)

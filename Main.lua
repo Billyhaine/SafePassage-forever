@@ -353,6 +353,7 @@ SlashCmdList.SAFEPASSAGE = function(msg)
     local flights = SafePassageCharDB.flightsSeen and (known .. " flight paths known")
       or "Flight paths not learned yet (talk to a flight master)"
     ns.Print(("%s, %d transports and %d guarded towns resolved."):format(flights, #Game.transports, #Game.towns))
+    ns.Print("Hearthstone and Astral Recall set to: " .. Game.BindText() .. ".")
     ns.Print("Hearthstone: " .. (SafePassageCharDB.hearth and SafePassageCharDB.hearth.name or "unknown (use /sp bind at your inn)"))
     if #Game.unresolved > 0 then ns.Print("Not found on this client's maps: " .. table.concat(Game.unresolved, ", ")) end
   elseif cmd == "options" or cmd == "config" or cmd == "settings" then
