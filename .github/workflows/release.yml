@@ -16,7 +16,12 @@ permissions:
   contents: write
 
 jobs:
+  # Nothing is released unless every test passes.
+  test:
+    uses: ./.github/workflows/test.yml
+
   release:
+    needs: test
     runs-on: ubuntu-latest
     env:
       CF_API_KEY: ${{ secrets.CF_API_KEY }}

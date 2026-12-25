@@ -1,0 +1,43 @@
+name: Tests
+
+# Runs every test on each push to main and on pull requests; the release workflow runs it first too.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # The repository uses Git's SHA-256 object format, which actions/checkout can't fetch yet.
+      - name: Check out
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="$auth" clone "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout "${GITHUB_SHA}"
+
+      - name: Install Lua 5.1 and LuaJIT
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.1 luajit
+
+      - name: Syntax check (Lua 5.1, as the game runs it)
+        run: |
+          find . -name '*.lua' -not -path './Vendor/ShortestPathForever/Nav/*' -print0 | xargs -0 -n 50 luac5.1 -p
+
+      - name: Router and timetables
+        run: lua5.1 tests/run.lua
+
+      - name: Player trails
+        run: lua5.1 tests/trails_spec.lua
+
+      - name: Addon in a mocked game client
+        run: lua5.1 tests/smoke.lua
+
+      - name: Walking on real terrain
+        run: luajit tests/walk_spec.lua
