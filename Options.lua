@@ -20,6 +20,8 @@ local OPTIONS = {
   { key = "shareTrails", type = "bool", name = "Share trails",
     tip = "Send the ground you walk and spots you mark as bad to your group and guild, and use theirs." },
   { key = "showMinimap", type = "bool", name = "Show minimap button" },
+  { key = "showPanel", type = "bool", name = "Show route steps window",
+    tip = "A window listing each leg of the route and its time. The route is drawn on the map either way." },
 }
 local DEV_OPTIONS = {
   { key = "logEcho", type = "bool", name = "Developer: echo the log to chat",
@@ -39,7 +41,8 @@ local category
 local function onChanged(key, value)
   log("options", "%s = %s", key, tostring(value))
   if key == "showMinimap" and ns.UpdateMinimapButton then ns.UpdateMinimapButton() end
-  if key ~= "showMinimap" and key ~= "logEcho" and key ~= "shareSchedules" and key ~= "shareTrails" and ns.Plan then
+  if key == "showPanel" and ns.UI and ns.UI.UpdatePanel then ns.UI.UpdatePanel() end
+  if key ~= "showMinimap" and key ~= "showPanel" and key ~= "logEcho" and key ~= "shareSchedules" and key ~= "shareTrails" and ns.Plan then
     ns.Plan()
   end
 end

@@ -13,7 +13,7 @@ function ns.Print(msg)
 end
 
 local DEFAULTS = { avoidHostile = true, dangerWeight = 1, mount = true, shareSchedules = true, shareTrails = true,
-  showMinimap = true, logEcho = false, useHearth = false, useTeleports = true }
+  showMinimap = true, showPanel = false, logEcho = false, useHearth = false, useTeleports = true }
 local log = ns.Log
 
 local function initDB()
@@ -354,7 +354,6 @@ SlashCmdList.SAFEPASSAGE = function(msg)
       or "Flight paths not learned yet (talk to a flight master)"
     ns.Print(("%s, %d transports and %d guarded towns resolved."):format(flights, #Game.transports, #Game.towns))
     ns.Print("Hearthstone and Astral Recall set to: " .. Game.BindText() .. ".")
-    ns.Print("Hearthstone: " .. (SafePassageCharDB.hearth and SafePassageCharDB.hearth.name or "unknown (use /sp bind at your inn)"))
     if #Game.unresolved > 0 then ns.Print("Not found on this client's maps: " .. table.concat(Game.unresolved, ", ")) end
   elseif cmd == "options" or cmd == "config" or cmd == "settings" then
     ns.OpenOptions()
@@ -362,6 +361,10 @@ SlashCmdList.SAFEPASSAGE = function(msg)
     opts.showMinimap = not opts.showMinimap
     ns.UpdateMinimapButton()
     ns.Print(opts.showMinimap and "Minimap button shown." or "Minimap button hidden. /sp minimap brings it back.")
+  elseif cmd == "panel" or cmd == "steps" then
+    opts.showPanel = not opts.showPanel
+    UI.UpdatePanel()
+    ns.Print(opts.showPanel and "Route steps window shown." or "Route steps window hidden. /sp panel brings it back.")
   elseif cmd == "log" then
     if rest == "clear" then SafePassageDB.devlog = {}; ns.Print("Log cleared.")
     elseif rest == "echo" then opts.logEcho = not opts.logEcho; ns.Print("Log echo " .. (opts.logEcho and "on." or "off."))

@@ -477,21 +477,39 @@ function UI.ClearLine()
 end
 function UI.LineKey() return lineKey end
 
+-- The step-by-step window is optional (off by default): the route is still worked out and drawn without it,
+-- and turning the option on shows the current route's steps.
+local panelHasRoute = false
+function UI.UpdatePanel()
+  if not panel then return end
+  local opts = SafePassageDB and SafePassageDB.options or {}
+  if opts.showPanel and panelHasRoute then panel:Show() else panel:Hide() end
+end
+
 function UI.ShowRoute(r, destName, err)
+  panelHasRoute = true
   if not panel then buildPanel() end
   local rows = panel.rows
   for _, fs in ipairs(rows) do fs:SetText(""); fs:Hide() end
 
   if not r then
+    -- With the steps window off, say so in chat instead (once per destination and reason).
+    local opts = SafePassageDB and SafePassageDB.options or {}
+    local said = tostring(destName) .. "|" .. tostring(err)
+    if not opts.showPanel and said ~= UI.lastNoRoute then
+      UI.lastNoRoute = said
+      ns.Print(("No route to %s: %s"):format(destName or "the pin", err or "none found"))
+    end
     panel.title:SetText("SafePassage")
     rows[1]:SetText(err or "No route."); rows[1]:Show()
     rows[1]:SetPoint("TOPLEFT", 10, -28)
     panel:SetHeight(84)
-    panel:Show()
+    UI.UpdatePanel()
     UI.RedrawMap()
     return
   end
 
+  UI.lastNoRoute = nil
   panel.title:SetText(("To %s - about %s"):format(destName or "destination", fmtTime(r.total)))
   local y, i = -28, 0
   for idx, leg in ipairs(r.legs) do
@@ -520,11 +538,12 @@ function UI.ShowRoute(r, destName, err)
     y = y - fs:GetStringHeight() - 4
   end
   panel:SetHeight(-y + 36)
-  panel:Show()
+  UI.UpdatePanel()
   UI.RedrawMap()
 end
 
 function UI.Hide()
+  panelHasRoute = false
   route, lineKey = nil, nil
   UI.MinimapRoute(nil)
   if panel then panel:Hide() end

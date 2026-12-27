@@ -182,7 +182,9 @@ check("all transports resolved", #ns.Game.transports == #Data.transports, #ns.Ga
 waypoint = UiMapPoint.CreateFromCoordinates(idOf["Duskwood"], 0.2, 0.5)
 fire("USER_WAYPOINT_UPDATED")
 local panel = _G.SafePassagePanel
-check("route panel shown", panel and panel.shown, panel)
+check("steps window off by default", SafePassageDB.options.showPanel == false and panel and not panel.shown)
+SlashCmdList.SAFEPASSAGE("panel")
+check("/sp panel shows the steps window", panel.shown == true)
 check("panel title names Duskwood", panel and panel.title.text:find("Duskwood") ~= nil, panel and panel.title.text)
 for _, fs in ipairs(panel.rows) do if fs.shown then io.write("  panel: " .. fs.text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "\n") end end
 local drawn = 0
@@ -276,7 +278,7 @@ for _, r in ipairs(registered) do
   if r.var then nset = nset + 1; if r.key == "dangerWeight" then danger = r end end
   if r.label then nbtn = nbtn + 1 end
 end
-check("settings: 9 options incl. Hearthstone, teleports and developer echo", nset == 9, nset)
+check("settings: 10 options incl. steps window, Hearthstone, teleports and developer echo", nset == 10, nset)
 check("Hearthstone is off by default", SafePassageDB.options.useHearth == false)
 check("settings: 5 action buttons", nbtn == 5, nbtn)
 danger:SetValue(2.5)
